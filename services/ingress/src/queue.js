@@ -1,0 +1,130 @@
+import { randomBytes } from 'node:crypto';
+
+/**
+ * Waiting-room queue (see contracts/redis-keys.md).
+ *
+ * All keys for one event share the hash tag {evt:<eventId>} so they live in one Redis Cluster slot
+ * and the Lua script below can touch them atomically.
+ *
+ *   {evt:E}:seq            atomic global sequencer (INCR)
+ *   {evt:E}:queue          sorted set, member = queue token, score = sequence number (FIFO)
+ *   {evt:E}:user:<uid>     the user's queue token (a user holds at most one place in line)
+ *   {evt:E}:admitted       hash, queue token -> admission token (written by admission)
+ *   {evt:E}:admit_rate     admission rate in users/second (written by admission, read for ETA)
+ */
+
+const ID_RE = /^[A-Za-z0-9_.@-]{1,64}$/;
+
+// Atomic join: sequencing + FIFO insert + one-place-per-user, in one round trip.
+// Idempotent: a user who already holds a place gets the same token and sequence back.
+const JOIN_LUA = `
+local existing = redis.call('GET', KEYS[3])
+if existing then
+  local score = redis.call('ZSCORE', KEYS[2], existing)
+  if score then
+    return {existing, score, 0}
+  end
+  -- Token no longer in the queue: the user was already admitted (or expired). Do not re-queue.
+  return {existing, '-1', 0}
+end
+local seq = redis.call('INCR', KEYS[1])
+redis.call('ZADD', KEYS[2], seq, ARGV[1])
+redis.call('SET', KEYS[3], ARGV[1], 'EX', tonumber(ARGV[2]))
+return {ARGV[1], tostring(seq), 1}
+`;
+
+export const tag = (eventId) => `{evt:${eventId}}`;
+export const keys = {
+  seq: (e) => `${tag(e)}:seq`,
+  queue: (e) => `${tag(e)}:queue`,
+  user: (e, u) => `${tag(e)}:user:${u}`,
+  admitted: (e) => `${tag(e)}:admitted`,
+  admitRate: (e) => `${tag(e)}:admit_rate`,
+};
+
+export function isValidId(s) {
+  return typeof s === 'string' && ID_RE.test(s);
+}
+
+/** Queue tokens are opaque to clients but carry the eventId so status calls can find the right keys. */
+export function newQueueToken(eventId) {
+  return `${Buffer.from(eventId).toString('base64url')}.${randomBytes(16).toString('base64url')}`;
+}
+
+export function eventIdFromToken(token) {
+  if (typeof token !== 'string') return null;
+  const [prefix, rest, ...extra] = token.split('.');
+  if (!prefix || !rest || extra.length) return null;
+  try {
+    const eventId = Buffer.from(prefix, 'base64url').toString();
+    return isValidId(eventId) ? eventId : null;
+  } catch {
+    return null;
+  }
+}
+
+export class WaitingRoomQueue {
+  /**
+   * @param {import('ioredis').Redis} redis
+   * @param {{ userKeyTtlSeconds?: number, defaultAdmitRate?: number }} [opts]
+   */
+  constructor(redis, { userKeyTtlSeconds = 6 * 3600, defaultAdmitRate = 10 } = {}) {
+    this.redis = redis;
+    this.userKeyTtlSeconds = userKeyTtlSeconds;
+    this.defaultAdmitRate = defaultAdmitRate;
+    this.redis.defineCommand('wrJoin', { numberOfKeys: 3, lua: JOIN_LUA });
+  }
+
+  /** Join the waiting room. Returns { queueToken, sequence, position, alreadyJoined }. */
+  async join(eventId, userId) {
+    if (!isValidId(eventId)) throw new BadInput('invalid eventId');
+    if (!isValidId(userId)) throw new BadInput('invalid userId');
+
+    const [token, score, created] = await this.redis.wrJoin(
+      keys.seq(eventId),
+      keys.queue(eventId),
+      keys.user(eventId, userId),
+      newQueueToken(eventId),
+      this.userKeyTtlSeconds,
+    );
+    const status = await this.status(token);
+    return {
+      queueToken: token,
+      sequence: Number(score) > 0 ? Number(score) : null,
+      position: status.position ?? null,
+      state: status.state,
+      alreadyJoined: created === 0,
+    };
+  }
+
+  /** WAITING (with position + ETA) | ADMITTED (with admissionToken) | EXPIRED (unknown or finished token). */
+  async status(queueToken) {
+    const eventId = eventIdFromToken(queueToken);
+    if (!eventId) throw new BadInput('invalid token');
+
+    const [[, rank], [, admissionToken], [, rate]] = await this.redis
+      .multi()
+      .zrank(keys.queue(eventId), queueToken)
+      .hget(keys.admitted(eventId), queueToken)
+      .get(keys.admitRate(eventId))
+      .exec();
+
+    if (rank !== null) {
+      const position = rank + 1;
+      const perSecond = Number(rate) > 0 ? Number(rate) : this.defaultAdmitRate;
+      return {
+        state: 'WAITING',
+        position,
+        estimatedWaitSeconds: Math.ceil(position / perSecond),
+      };
+    }
+    if (admissionToken) return { state: 'ADMITTED', admissionToken };
+    return { state: 'EXPIRED' };
+  }
+
+  async depth(eventId) {
+    return this.redis.zcard(keys.queue(eventId));
+  }
+}
+
+export class BadInput extends Error {}

@@ -2,13 +2,33 @@
 
 - **Owner:** Thanzeel
 - **Port:** 3001
-- **Responsibility:** Join-queue endpoint: take next number from the atomic global sequencer (Redis INCR/Lua), insert opaque queue token into the Sorted Set, serve queue status (polling + SSE)
+- **Responsibility:** the front door of the waiting room. Gives every user a fair FIFO place in line and reports their status.
 
-Run locally: `npm run dev -w @flashgate/ingress` (needs `npm install` at repo root first).
-Exposes `/healthz` and `/metrics` automatically via `@flashgate/common`.
+## How it works
+`POST /queue/join` runs one Lua script in Redis that, atomically: returns the existing place if the user already joined, otherwise
+`INCR`s the event's global sequence, `ZADD`s the user's opaque queue token to the event's Sorted Set with that sequence as the score,
+and remembers the token for the user. Because the sequencer and queue live in one hash-tagged slot, ordering is strict across any
+number of ingress nodes. Position = `ZRANK + 1`. See `contracts/redis-keys.md` for the key layout and the ingress/admission contract.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /queue/join` `{eventId, userId}` | join (idempotent) -> `{queueToken, position, state}` |
+| `GET /queue/status?token=` | `WAITING` (+position, estimatedWaitSeconds) / `ADMITTED` (+admissionToken) / `EXPIRED` |
+| `GET /queue/stream?token=` | same payload as Server-Sent Events until admitted/expired |
+
+Metrics: `queue_joins_total{outcome}`, `queue_depth{event}`, plus HTTP latency and process metrics.
+Env: `PORT`, `REDIS_URL`, `STREAM_INTERVAL_MS` (1000), `DEFAULT_ADMIT_RATE` (10 users/s).
+
+## Run / test
+```bash
+npm run infra:up                       # Redis etc.
+npm run dev -w @flashgate/ingress
+npm test -w @flashgate/ingress         # needs Redis (REDIS_URL or TEST_REDIS_URL); tests skip if unreachable
+```
 
 ## Status
-- [ ] Skeleton running
-- [ ] Core logic
-- [ ] Tests
-- [ ] Metrics & dashboard panel
+- [x] Skeleton running
+- [x] Atomic sequencer + Sorted Set FIFO, status, SSE
+- [x] Tests: 500 concurrent joins over 5 simulated nodes, idempotent join, HTTP, SSE
+- [ ] Multi-instance behind the proxy (week 2)
+- [ ] Grafana panel

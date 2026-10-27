@@ -6,10 +6,20 @@ Cluster-safe: keys for one event share the hash tag `{evt:<eventId>}` so Lua scr
 |---|---|---|---|
 | `{evt:<eid>}:seq` | string (int) | ingress | atomic global sequencer (`INCR` inside Lua) |
 | `{evt:<eid>}:queue` | sorted set | ingress/admission | member = queue token, score = sequence number (FIFO) |
-| `{evt:<eid>}:user:<uid>` | string | ingress | user's queue token (prevents joining twice) |
-| `{evt:<eid>}:admitted` | set / hash | admission | admitted queue tokens (+ in-flight count) |
+| `{evt:<eid>}:user:<uid>` | string, TTL 6h | ingress | user's queue token (one place in line per user; makes join idempotent) |
+| `{evt:<eid>}:admitted` | hash | admission | **queue token -> admission token (JWT)**. Admission removes the token from `:queue` and writes it here in one step; ingress reads it to report `ADMITTED` |
+| `{evt:<eid>}:admit_rate` | string (number) | admission | current admission rate in users/second; ingress uses it for `estimatedWaitSeconds` (falls back to `DEFAULT_ADMIT_RATE`) |
 | `{evt:<eid>}:inflight` | string (int) | admission | current bounded in-flight count |
 | `admission:used:<jti>` | string, TTL | gateway | replay protection |
 | `idem:<key>` | string, TTL | booking | stored response for idempotency keys |
 | `avail:<eid>` | hash | projector | read model: availability counts |
 | `events:list` | string (json) | projector | read model: event listing |
+
+## Queue token format (ingress)
+`<base64url(eventId)>.<random>`: opaque to clients, but the prefix lets ingress find the event's keys from a token alone.
+eventId and userId must match `^[A-Za-z0-9_.@-]{1,64}$` (also prevents Redis key/hash-tag injection).
+
+## Contract between ingress and admission
+- Admission picks the lowest scores from `:queue` (`ZRANGE ... 0 n-1`), and for each: `ZREM :queue`, `HSET :admitted <queueToken> <admissionToken>` (do both in one Lua/MULTI).
+- A user whose token is in neither `:queue` nor `:admitted` is reported as `EXPIRED`.
+- A user who re-joins after being admitted is **not** re-queued (their `:user:` key still points at the same token).
