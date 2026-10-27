@@ -1,0 +1,16 @@
+{
+  "name": "flashgate",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "High-concurrency ticketing / flash sale system with a distributed virtual waiting room (CMPE 273, Group 7)",
+  "engines": { "node": ">=22" },
+  "workspaces": ["packages/*", "services/*"],
+  "scripts": {
+    "test": "npm test --workspaces --if-present",
+    "infra:up": "docker compose -f infra/docker-compose.yml up -d redis kafka postgres prometheus grafana",
+    "infra:down": "docker compose -f infra/docker-compose.yml down",
+    "up": "docker compose -f infra/docker-compose.yml up --build",
+    "down": "docker compose -f infra/docker-compose.yml down -v"
+  }
+}

@@ -1,0 +1,10 @@
+# One image recipe for every service: docker build --build-arg SERVICE=ingress -f infra/Dockerfile.service .
+FROM node:22-alpine
+WORKDIR /app
+ARG SERVICE
+ENV SERVICE=${SERVICE}
+COPY package.json ./
+COPY packages ./packages
+COPY services ./services
+RUN npm install --omit=dev --workspace=@flashgate/${SERVICE} --include-workspace-root=false
+CMD ["sh", "-c", "node services/${SERVICE}/src/index.js"]

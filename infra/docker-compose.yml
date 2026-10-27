@@ -1,0 +1,73 @@
+# Dev stack. Data stores + observability always; app services build from the monorepo.
+# `npm run infra:up` starts only the dependencies so you can run your own service with `npm run dev`.
+x-service: &service
+  restart: unless-stopped
+  environment: &service-env
+    REDIS_URL: redis://redis:6379
+    KAFKA_BROKERS: kafka:9092
+    DATABASE_URL: postgres://flashgate:flashgate@postgres:5432/flashgate
+    ADMISSION_SECRET: ${ADMISSION_SECRET:-dev-only-change-me}
+    ADMISSION_TOKEN_TTL_SECONDS: ${ADMISSION_TOKEN_TTL_SECONDS:-300}
+    HOLD_TTL_SECONDS: ${HOLD_TTL_SECONDS:-300}
+  depends_on: [redis, kafka, postgres]
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: flashgate
+      POSTGRES_PASSWORD: flashgate
+      POSTGRES_DB: flashgate
+    ports: ["5432:5432"]
+    volumes:
+      - ../contracts/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+
+  kafka:
+    image: apache/kafka:3.8.0
+    ports: ["29092:29092"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    ports: ["9090:9090"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    ports: ["3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on: [prometheus]
+
+  # --- app services (one image recipe, SERVICE build arg) ---
+  ingress:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: ingress } },          ports: ["3001:3001"] }
+  admission:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: admission } },        ports: ["3002:3002"] }
+  gateway:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: gateway } },          ports: ["3003:3003"] }
+  booking:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: booking } },          ports: ["3004:3004"] }
+  inventory:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: inventory } },        ports: ["3005:3005"] }
+  saga:             { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: saga } },             ports: ["3006:3006"] }
+  payment:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: payment } },          ports: ["3007:3007"] }
+  notification:     { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: notification } },     ports: ["3008:3008"] }
+  outbox-publisher: { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: outbox-publisher } }, ports: ["3009:3009"] }
+  query:            { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: query } },            ports: ["3010:3010"] }
+  projector:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: projector } },        ports: ["3011:3011"] }

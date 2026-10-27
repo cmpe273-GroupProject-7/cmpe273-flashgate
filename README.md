@@ -1,0 +1,45 @@
+# FlashGate
+
+High-concurrency ticketing / flash sale system with a **distributed virtual waiting room**.
+CMPE 273 Enterprise Distributed Systems (FA26), SJSU - Group 7. Original proposal: [`idea-submission`](https://github.com/cmpe273-GroupProject-7/idea-submission).
+
+**Plan, owners and schedule:** [`docs/PLAN.md`](docs/PLAN.md) · **Final demo:** Dec 7, 2026
+
+## Layout
+```
+services/    ingress, admission, gateway, booking, inventory, saga, payment, notification, outbox-publisher, query, projector
+packages/    common (shared Express app factory, metrics, logger)
+frontend/    React app
+infra/       docker-compose, Dockerfile, Prometheus, Grafana
+loadtests/   k6 scripts
+contracts/   token spec, OpenAPI, Kafka event schemas, DB schema, Redis keys
+docs/        plan, architecture, report
+```
+
+## Quick start
+```bash
+nvm use                  # Node 22
+cp .env.example .env
+npm install
+npm run infra:up         # Redis, Kafka, Postgres, Prometheus (:9090), Grafana (:3000)
+npm run dev -w @flashgate/ingress   # run one service locally (port in its README)
+npm test
+npm run up               # or: build and run everything in Docker
+```
+
+## Services and ports
+| Service | Port | Owner |
+|---|---|---|
+| ingress | 3001 | Thanzeel |
+| admission | 3002 | Thanzeel |
+| gateway | 3003 | Juilee |
+| booking | 3004 | Juilee |
+| inventory | 3005 | Juilee |
+| saga | 3006 | Sukruti |
+| payment | 3007 | Sukruti |
+| notification | 3008 | Sukruti |
+| outbox-publisher | 3009 | Sukruti |
+| query | 3010 | Ushasri |
+| projector | 3011 | Ushasri |
+
+Every service exposes `/healthz` and `/metrics`.
