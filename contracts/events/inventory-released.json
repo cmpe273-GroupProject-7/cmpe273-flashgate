@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "inventory-released",
+  "type": "object",
+  "required": ["eventId", "type", "version", "occurredAt", "aggregateId", "payload"],
+  "properties": {
+    "eventId": { "type": "string", "format": "uuid" },
+    "type": { "const": "inventory-released" },
+    "version": { "const": 1 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "aggregateId": { "type": "string" },
+    "payload": {
+      "type": "object",
+      "required": ["holdId","eventId","ticketIds","reason"],
+      "properties": { "holdId": {"type":"string"}, "eventId": {"type":"string"}, "ticketIds": {"type":"array","items":{"type":"string"}}, "reason": {"enum":["PAYMENT_FAILED","EXPIRED","CANCELLED"]} }
+    }
+  }
+}

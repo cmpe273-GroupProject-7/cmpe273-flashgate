@@ -1,0 +1,47 @@
+openapi: 3.0.3
+info: { title: FlashGate Waiting Room API, version: 1.0.0 }
+paths:
+  /queue/join:
+    post:
+      summary: Join the waiting room for an event (idempotent per user+event)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventId, userId]
+              properties: { eventId: { type: string }, userId: { type: string } }
+      responses:
+        '200':
+          description: Joined (or already in queue)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queueToken: { type: string, description: opaque }
+                  position: { type: integer }
+  /queue/status:
+    get:
+      summary: Poll queue status
+      parameters:
+        - { name: token, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state: { type: string, enum: [WAITING, ADMITTED, EXPIRED] }
+                  position: { type: integer, description: people ahead + 1 }
+                  estimatedWaitSeconds: { type: integer }
+                  admissionToken: { type: string, description: present only when state=ADMITTED }
+  /queue/stream:
+    get:
+      summary: Same payload as /queue/status delivered as Server-Sent Events
+      parameters:
+        - { name: token, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: text/event-stream }

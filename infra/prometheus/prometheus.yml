@@ -1,0 +1,18 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: flashgate
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - ingress:3001
+          - admission:3002
+          - gateway:3003
+          - booking:3004
+          - inventory:3005
+          - saga:3006
+          - payment:3007
+          - notification:3008
+          - outbox-publisher:3009
+          - query:3010
+          - projector:3011

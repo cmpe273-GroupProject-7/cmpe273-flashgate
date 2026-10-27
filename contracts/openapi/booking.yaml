@@ -1,0 +1,64 @@
+openapi: 3.0.3
+info: { title: FlashGate Booking API (behind gateway), version: 1.0.0 }
+paths:
+  /events:
+    get: { summary: List events (query service, read model), responses: { '200': { description: ok } } }
+  /events/{eventId}/availability:
+    get:
+      summary: Ticket availability (query service, read model - eventually consistent)
+      parameters: [{ name: eventId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { eventId: { type: string }, available: { type: integer }, held: { type: integer }, sold: { type: integer } }
+  /bookings/reserve:
+    post:
+      summary: Hold tickets (requires admission token; single use)
+      parameters:
+        - { name: Authorization, in: header, required: true, schema: { type: string }, description: 'Bearer <admission token>' }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventId, userId, quantity]
+              properties: { eventId: { type: string }, userId: { type: string }, quantity: { type: integer, minimum: 1, maximum: 4 } }
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { holdId: { type: string }, ticketIds: { type: array, items: { type: string } }, expiresAt: { type: string, format: date-time } }
+        '409': { description: sold out / token already used }
+  /bookings/{holdId}/pay:
+    post:
+      summary: Start payment for a hold (async; result arrives via saga)
+      parameters:
+        - { name: holdId, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { paymentMethod: { type: string, example: tok_visa } } }
+      responses:
+        '202': { description: payment started }
+  /bookings/{holdId}:
+    get:
+      summary: Booking status
+      parameters: [{ name: holdId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { holdId: { type: string }, status: { type: string, enum: [HELD, PAYMENT_PENDING, CONFIRMED, RELEASED, EXPIRED] } }
+# Internal (booking <-> inventory), not exposed through the gateway:
+#   POST /inventory/holds           { eventId, userId, quantity, holdId, ttlSeconds }
+#   POST /inventory/holds/{id}/confirm
+#   POST /inventory/holds/{id}/release
