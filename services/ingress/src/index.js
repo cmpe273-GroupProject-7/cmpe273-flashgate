@@ -1,10 +1,16 @@
-import { createApp, start, env } from '@flashgate/common';
+import { Redis } from 'ioredis';
+import { start, env } from '@flashgate/common';
+import { buildApp } from './app.js';
 
 const SERVICE = 'ingress';
 const PORT = Number(env('PORT', '3001'));
 
-const { app } = createApp(SERVICE);
+const redis = new Redis(env('REDIS_URL', 'redis://localhost:6379'));
+const { app } = buildApp({
+  redis,
+  streamIntervalMs: Number(env('STREAM_INTERVAL_MS', '1000')),
+  defaultAdmitRate: Number(env('DEFAULT_ADMIT_RATE', '10')),
+});
 
-// TODO(Thanzeel): Join-queue endpoint: take next number from the atomic global sequencer (Redis INCR/Lua), insert opaque queue token into the Sorted Set, serve queue status (polling + SSE)
-
-start(app, SERVICE, PORT);
+const server = start(app, SERVICE, PORT);
+server.on('close', () => redis.quit());
