@@ -11,6 +11,12 @@ x-service: &service
     HOLD_TTL_SECONDS: ${HOLD_TTL_SECONDS:-300}
   depends_on: [redis, kafka, postgres]
 
+x-ingress: &ingress
+  <<: *service
+  build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: ingress } }
+  image: flashgate-ingress
+  depends_on: [redis]
+
 services:
   redis:
     image: redis:7-alpine
@@ -60,7 +66,19 @@ services:
     depends_on: [prometheus]
 
   # --- app services (one image recipe, SERVICE build arg) ---
-  ingress:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: ingress } },          ports: ["3001:3001"] }
+  # Edge proxy: the public entry point (http://localhost:8080). See nginx/nginx.conf.
+  proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on: [ingress-1, ingress-2, ingress-3]
+
+  # Three waiting-room replicas behind the proxy. All share one Redis, so FIFO holds across them.
+  ingress-1:        { <<: *ingress }
+  ingress-2:        { <<: *ingress }
+  ingress-3:        { <<: *ingress }
   admission:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: admission } },        ports: ["3002:3002"] }
   gateway:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: gateway } },          ports: ["3003:3003"] }
   booking:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: booking } },          ports: ["3004:3004"] }

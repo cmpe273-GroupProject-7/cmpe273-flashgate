@@ -5,7 +5,9 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets:
-          - ingress:3001
+          - ingress-1:3001
+          - ingress-2:3001
+          - ingress-3:3001
           - admission:3002
           - gateway:3003
           - booking:3004

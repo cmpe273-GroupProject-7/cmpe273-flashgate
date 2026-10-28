@@ -30,7 +30,8 @@ npm run up               # or: build and run everything in Docker
 ## Services and ports
 | Service | Port | Owner |
 |---|---|---|
-| ingress | 3001 | Thanzeel |
+| **proxy (NGINX, public entry)** | **8080** | Thanzeel |
+| ingress (x3 in compose: `ingress-1..3`, only via the proxy) | 3001 | Thanzeel |
 | admission | 3002 | Thanzeel |
 | gateway | 3003 | Juilee |
 | booking | 3004 | Juilee |
@@ -43,3 +44,6 @@ npm run up               # or: build and run everything in Docker
 | projector | 3011 | Ushasri |
 
 Every service exposes `/healthz` and `/metrics`.
+
+Under `npm run up`, clients use only the proxy: `/queue/*` -> ingress replicas, `/bookings` -> gateway, `/events` -> query.
+`npm run check:fifo` proves FIFO across the ingress replicas through the proxy (see `infra/nginx/README.md`).
