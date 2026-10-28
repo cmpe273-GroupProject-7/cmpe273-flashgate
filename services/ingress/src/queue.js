@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
  *   {evt:E}:seq            atomic global sequencer (INCR)
  *   {evt:E}:queue          sorted set, member = queue token, score = sequence number (FIFO)
  *   {evt:E}:user:<uid>     the user's queue token (a user holds at most one place in line)
+ *   {evt:E}:owners         hash, queue token -> userId (admission needs it for the token's `sub`)
  *   {evt:E}:admitted       hash, queue token -> admission token (written by admission)
  *   {evt:E}:admit_rate     admission rate in users/second (written by admission, read for ETA)
  */
@@ -30,6 +31,7 @@ end
 local seq = redis.call('INCR', KEYS[1])
 redis.call('ZADD', KEYS[2], seq, ARGV[1])
 redis.call('SET', KEYS[3], ARGV[1], 'EX', tonumber(ARGV[2]))
+redis.call('HSET', KEYS[4], ARGV[1], ARGV[3])
 return {ARGV[1], tostring(seq), 1}
 `;
 
@@ -38,6 +40,7 @@ export const keys = {
   seq: (e) => `${tag(e)}:seq`,
   queue: (e) => `${tag(e)}:queue`,
   user: (e, u) => `${tag(e)}:user:${u}`,
+  owners: (e) => `${tag(e)}:owners`,
   admitted: (e) => `${tag(e)}:admitted`,
   admitRate: (e) => `${tag(e)}:admit_rate`,
 };
@@ -72,7 +75,7 @@ export class WaitingRoomQueue {
     this.redis = redis;
     this.userKeyTtlSeconds = userKeyTtlSeconds;
     this.defaultAdmitRate = defaultAdmitRate;
-    this.redis.defineCommand('wrJoin', { numberOfKeys: 3, lua: JOIN_LUA });
+    this.redis.defineCommand('wrJoin', { numberOfKeys: 4, lua: JOIN_LUA });
   }
 
   /** Join the waiting room. Returns { queueToken, sequence, position, alreadyJoined }. */
@@ -84,8 +87,10 @@ export class WaitingRoomQueue {
       keys.seq(eventId),
       keys.queue(eventId),
       keys.user(eventId, userId),
+      keys.owners(eventId),
       newQueueToken(eventId),
       this.userKeyTtlSeconds,
+      userId,
     );
     const status = await this.status(token);
     return {
