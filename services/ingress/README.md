@@ -7,7 +7,7 @@
 ## How it works
 `POST /queue/join` runs one Lua script in Redis that, atomically: returns the existing place if the user already joined, otherwise
 `INCR`s the event's global sequence, `ZADD`s the user's opaque queue token to the event's Sorted Set with that sequence as the score,
-and remembers the token for the user. Because the sequencer and queue live in one hash-tagged slot, ordering is strict across any
+and remembers the token for the user (plus token -> userId in `:owners`, which admission needs for the JWT `sub`). Because the sequencer and queue live in one hash-tagged slot, ordering is strict across any
 number of ingress nodes. Position = `ZRANK + 1`. See `contracts/redis-keys.md` for the key layout and the ingress/admission contract.
 
 | Endpoint | Purpose |

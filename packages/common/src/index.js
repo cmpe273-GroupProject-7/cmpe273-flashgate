@@ -100,3 +100,5 @@ export function createDbMetrics(registry) {
 
   return { track, duration, errors, inflight };
 }
+
+export { signAdmissionToken, verifyAdmissionToken, signTestToken, TokenError, ISSUER } from './admission-token.js';

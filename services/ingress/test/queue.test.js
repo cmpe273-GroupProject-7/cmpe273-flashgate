@@ -44,6 +44,7 @@ test('joining twice is idempotent: same token, same place', async (t) => {
     assert.equal(again.sequence, first.sequence);
     assert.equal(again.alreadyJoined, true);
     assert.equal(await q.depth(eventId), 2);
+    assert.equal(await redis.hget(keys.owners(eventId), first.queueToken), 'alice');
   } finally { await cleanup(redis, eventId); }
 });
 
