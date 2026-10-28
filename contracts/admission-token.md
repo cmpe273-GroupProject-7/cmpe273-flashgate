@@ -1,4 +1,4 @@
-# Admission token (v1)
+# Admission token (v1, frozen)
 
 Issued by **admission**, verified by **gateway**. Proves a user reached the front of the waiting room.
 

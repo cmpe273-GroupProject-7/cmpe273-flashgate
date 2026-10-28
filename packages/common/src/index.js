@@ -58,3 +58,45 @@ export function start(app, serviceName, port) {
   process.on('SIGINT', shutdown);
   return server;
 }
+
+/**
+ * DB metrics from contracts/metrics.md (admission's backpressure signal). booking + inventory use it:
+ *   const db = createDbMetrics(registry);
+ *   const rows = await db.track('hold', () => pool.query(...));
+ */
+export function createDbMetrics(registry) {
+  const duration = new client.Histogram({
+    name: 'db_query_duration_seconds',
+    help: 'DB call latency',
+    labelNames: ['operation'],
+    buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
+    registers: [registry],
+  });
+  const errors = new client.Counter({
+    name: 'db_query_errors_total',
+    help: 'DB calls that threw',
+    labelNames: ['operation'],
+    registers: [registry],
+  });
+  const inflight = new client.Gauge({
+    name: 'db_inflight_queries',
+    help: 'DB calls in progress',
+    registers: [registry],
+  });
+
+  async function track(operation, fn) {
+    const end = duration.startTimer({ operation });
+    inflight.inc();
+    try {
+      return await fn();
+    } catch (err) {
+      errors.inc({ operation });
+      throw err;
+    } finally {
+      inflight.dec();
+      end();
+    }
+  }
+
+  return { track, duration, errors, inflight };
+}

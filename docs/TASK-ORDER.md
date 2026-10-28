@@ -33,7 +33,7 @@ All of these run in parallel. Nobody should start cross-slice code until X1 is m
 | X3 | Create a GitHub Projects board with the task IDs from this doc | Thanzeel | nothing |
 | X4 | Add shared helpers to `packages/common`: Postgres pool (Juilee), Kafka producer/consumer wrapper (Sukruti) | Juilee, Sukruti | nothing |
 
-**Open contract questions to settle in X1:**
+**Open contract questions to settle in X1** (resolved as suggested below; see `contracts/README.md` "v1 decisions"):
 
 1. **What triggers payment?** `POST /bookings/{holdId}/pay` exists, but no event tells the saga the user paid. Suggest adding a `payment-requested` event (booking writes it to the outbox when `/pay` is called; saga consumes it and calls payment). Owners: Juilee + Sukruti.
 2. **Where does admission get its backpressure signal?** Suggest admission polls the Prometheus HTTP API for booking/inventory p95 latency, error rate and in-flight count, so no new contract is needed beyond metric names. Owners: Thanzeel + Juilee agree on metric names.
