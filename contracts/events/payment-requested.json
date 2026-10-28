@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "payment-requested",
+  "type": "object",
+  "required": ["eventId", "type", "version", "occurredAt", "aggregateId", "payload"],
+  "properties": {
+    "eventId": { "type": "string", "format": "uuid" },
+    "type": { "const": "payment-requested" },
+    "version": { "const": 1 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "aggregateId": { "type": "string" },
+    "payload": {
+      "type": "object",
+      "required": ["holdId","eventId","userId","amountCents","paymentMethod","idempotencyKey"],
+      "properties": { "holdId": {"type":"string"}, "eventId": {"type":"string"}, "userId": {"type":"string"}, "amountCents": {"type":"integer"}, "paymentMethod": {"type":"string"}, "idempotencyKey": {"type":"string"} }
+    }
+  }
+}

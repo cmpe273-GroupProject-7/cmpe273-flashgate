@@ -38,6 +38,9 @@ paths:
   /bookings/{holdId}/pay:
     post:
       summary: Start payment for a hold (async; result arrives via saga)
+      description: >-
+        Moves the hold HELD -> PAYMENT_PENDING and writes a `payment-requested` outbox row in the same
+        transaction. Retrying with the same Idempotency-Key returns 202 again without a second event.
       parameters:
         - { name: holdId, in: path, required: true, schema: { type: string } }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
@@ -47,6 +50,8 @@ paths:
             schema: { type: object, properties: { paymentMethod: { type: string, example: tok_visa } } }
       responses:
         '202': { description: payment started }
+        '404': { description: hold not found }
+        '409': { description: hold is not HELD (already paid, released or expired) }
   /bookings/{holdId}:
     get:
       summary: Booking status

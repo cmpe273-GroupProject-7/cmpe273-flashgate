@@ -1,4 +1,4 @@
-# Redis keys (v1)
+# Redis keys (v1, frozen)
 
 Cluster-safe: keys for one event share the hash tag `{evt:<eventId>}` so Lua scripts can touch them together.
 
