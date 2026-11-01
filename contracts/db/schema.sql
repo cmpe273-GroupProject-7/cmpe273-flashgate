@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   UNIQUE (event_id, seat_label)
 );
 CREATE INDEX IF NOT EXISTS tickets_available_idx ON tickets (event_id) WHERE status = 'AVAILABLE';
+-- confirm/release find a hold's tickets by hold_id (added after v1, additive).
+CREATE INDEX IF NOT EXISTS tickets_hold_idx ON tickets (hold_id) WHERE hold_id IS NOT NULL;
 
 -- Hold = time-limited reservation. idempotency_key UNIQUE makes reserve retries safe.
 CREATE TABLE IF NOT EXISTS holds (

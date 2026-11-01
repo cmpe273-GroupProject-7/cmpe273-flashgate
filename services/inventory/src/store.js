@@ -1,0 +1,202 @@
+import { withTransaction } from '@flashgate/common';
+
+/**
+ * Ticket holds in PostgreSQL (contracts/db/schema.sql). A hold can never oversell and is all-or-nothing:
+ *
+ *   1. INSERT the holds row (ON CONFLICT DO NOTHING: a retried holdId replays instead of holding twice)
+ *   2. SELECT <quantity> AVAILABLE tickets ... FOR UPDATE SKIP LOCKED: concurrent holds lock disjoint rows
+ *      instead of queueing behind the same seats
+ *   3. fewer rows than asked -> throw -> ROLLBACK (the holds row goes too) -> 409 sold_out
+ *   4. otherwise mark those tickets HELD with hold_id and COMMIT
+ *
+ * confirm/release lock the holds row first (SELECT ... FOR UPDATE), so calls on one hold run one at a time
+ * and a repeated call is a no-op. Ticket status: AVAILABLE -> HELD -> SOLD, or HELD -> AVAILABLE on release.
+ */
+
+const ID_RE = /^[A-Za-z0-9_.@-]{1,64}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MAX_QUANTITY = 4;
+export const MAX_TTL_SECONDS = 3600;
+export const RELEASE_REASONS = ['PAYMENT_FAILED', 'EXPIRED', 'CANCELLED'];
+
+export class InventoryError extends Error {
+  /** @param {number} status HTTP status  @param {string} code JSON `error` field */
+  constructor(status, code, message = code) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const bad = (message) => new InventoryError(400, 'bad_request', message);
+const notFound = (holdId) => new InventoryError(404, 'hold_not_found', `no hold ${holdId}`);
+const byNumber = (a, b) => Number(a) - Number(b);
+
+const VIEW_SQL = `
+  SELECT h.id, h.event_id, h.user_id, h.status, h.expires_at,
+         COALESCE(array_agg(t.id ORDER BY t.id) FILTER (WHERE t.id IS NOT NULL), '{}') AS ticket_ids
+  FROM holds h LEFT JOIN tickets t ON t.hold_id = h.id
+  WHERE h.id = $1
+  GROUP BY h.id`;
+
+function toView(row, ticketIds = row.ticket_ids) {
+  return {
+    holdId: row.id,
+    eventId: row.event_id,
+    userId: row.user_id,
+    status: row.status,
+    ticketIds: ticketIds.map(String),
+    expiresAt: row.expires_at.toISOString(),
+  };
+}
+
+async function lockHold(tx, holdId) {
+  const { rows } = await tx.query(
+    `SELECT id, event_id, user_id, status, expires_at, expires_at <= now() AS expired
+     FROM holds WHERE id = $1 FOR UPDATE`,
+    [holdId],
+  );
+  if (!rows[0]) throw notFound(holdId);
+  return rows[0];
+}
+
+export class InventoryStore {
+  /**
+   * @param {import('pg').Pool} pool
+   * @param {{ holdTtlSeconds?: number, track?: (operation: string, fn: () => Promise<any>) => Promise<any> }} [opts]
+   *   `track` is `createDbMetrics(registry).track` (contracts/metrics.md).
+   */
+  constructor(pool, { holdTtlSeconds = 300, track = (_operation, fn) => fn() } = {}) {
+    this.pool = pool;
+    this.holdTtlSeconds = holdTtlSeconds;
+    this.track = track;
+  }
+
+  /**
+   * Run `fn` in a transaction, timed as `operation`. Business outcomes (sold out, not found, ...) still roll
+   * back but are not counted in db_query_errors_total: admission reads that counter as DB distress.
+   */
+  async #run(operation, fn) {
+    const out = await this.track(operation, async () => {
+      try {
+        return await withTransaction(this.pool, fn);
+      } catch (err) {
+        if (err instanceof InventoryError) return err;
+        throw err;
+      }
+    });
+    if (out instanceof InventoryError) throw out;
+    return out;
+  }
+
+  /**
+   * Hold `quantity` tickets for `ttlSeconds`. Returns the hold plus `replayed: true` when `holdId` already existed.
+   * @param {{ eventId: string, userId: string, quantity: number, holdId: string, ttlSeconds?: number, idempotencyKey?: string }} req
+   */
+  async hold({ eventId, userId, quantity, holdId, ttlSeconds = this.holdTtlSeconds, idempotencyKey = holdId } = {}) {
+    if (typeof eventId !== 'string' || !ID_RE.test(eventId)) throw bad(`eventId must match ${ID_RE}`);
+    if (typeof userId !== 'string' || !ID_RE.test(userId)) throw bad(`userId must match ${ID_RE}`);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QUANTITY) throw bad(`quantity must be an integer 1-${MAX_QUANTITY}`);
+    if (typeof holdId !== 'string' || !UUID_RE.test(holdId)) throw bad('holdId must be a UUID');
+    if (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > MAX_TTL_SECONDS) throw bad(`ttlSeconds must be an integer 1-${MAX_TTL_SECONDS}`);
+    if (typeof idempotencyKey !== 'string' || idempotencyKey.length < 1 || idempotencyKey.length > 200) throw bad('idempotencyKey must be 1-200 characters');
+
+    return this.#run('hold', async (tx) => {
+      let inserted;
+      try {
+        inserted = await tx.query(
+          `INSERT INTO holds (id, event_id, user_id, expires_at, idempotency_key)
+           VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5)
+           ON CONFLICT DO NOTHING
+           RETURNING expires_at`,
+          [holdId, eventId, userId, ttlSeconds, idempotencyKey],
+        );
+      } catch (err) {
+        if (err.code === '23503') throw new InventoryError(404, 'event_not_found', `no event ${eventId}`);
+        throw err;
+      }
+
+      if (inserted.rowCount === 0) {
+        // A committed hold already has this id or idempotency key (an in-flight one would have made us wait).
+        const { rows } = await tx.query(VIEW_SQL, [holdId]);
+        const existing = rows[0] && toView(rows[0]);
+        if (!existing || existing.eventId !== eventId || existing.userId !== userId) {
+          throw new InventoryError(409, 'idempotency_key_conflict', 'holdId or idempotencyKey already used for a different hold');
+        }
+        return { ...existing, replayed: true };
+      }
+
+      const { rows } = await tx.query(
+        `SELECT id FROM tickets
+         WHERE event_id = $1 AND status = 'AVAILABLE'
+         ORDER BY id
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED`,
+        [eventId, quantity],
+      );
+      if (rows.length < quantity) throw new InventoryError(409, 'sold_out', `fewer than ${quantity} tickets available`);
+
+      const ticketIds = rows.map((r) => r.id);
+      await tx.query(`UPDATE tickets SET status = 'HELD', hold_id = $1 WHERE id = ANY($2::bigint[])`, [holdId, ticketIds]);
+      return {
+        holdId,
+        eventId,
+        userId,
+        status: 'HELD',
+        ticketIds: ticketIds.map(String),
+        expiresAt: inserted.rows[0].expires_at.toISOString(),
+      };
+    });
+  }
+
+  /** The hold and the tickets currently attached to it (HELD or SOLD). */
+  async get(holdId) {
+    if (typeof holdId !== 'string' || !UUID_RE.test(holdId)) throw bad('holdId must be a UUID');
+    const { rows } = await this.track('get_hold', () => this.pool.query(VIEW_SQL, [holdId]));
+    if (!rows[0]) throw notFound(holdId);
+    return toView(rows[0]);
+  }
+
+  /** HELD/PAYMENT_PENDING -> CONFIRMED, tickets HELD -> SOLD. Confirming twice returns the same result. */
+  async confirm(holdId) {
+    if (typeof holdId !== 'string' || !UUID_RE.test(holdId)) throw bad('holdId must be a UUID');
+    return this.#run('confirm', async (tx) => {
+      const hold = await lockHold(tx, holdId);
+      if (hold.status === 'RELEASED' || hold.status === 'EXPIRED') {
+        throw new InventoryError(409, 'hold_not_active', `hold is ${hold.status}`);
+      }
+      // PAYMENT_PENDING is never expired here: once payment started, the saga owns the outcome (events/README.md).
+      if (hold.status === 'HELD' && hold.expired) throw new InventoryError(409, 'hold_expired', 'hold expired before confirm');
+      if (hold.status !== 'CONFIRMED') {
+        await tx.query(`UPDATE tickets SET status = 'SOLD' WHERE hold_id = $1 AND status = 'HELD'`, [holdId]);
+        await tx.query(`UPDATE holds SET status = 'CONFIRMED' WHERE id = $1`, [holdId]);
+      }
+      const { rows } = await tx.query(VIEW_SQL, [holdId]);
+      return toView(rows[0]);
+    });
+  }
+
+  /**
+   * HELD/PAYMENT_PENDING -> RELEASED (or EXPIRED when reason is EXPIRED), tickets back to AVAILABLE.
+   * Returns `{ holdId, eventId, status, reason, ticketIds }` where ticketIds are the tickets this call returned
+   * to the pool (the `inventory-released` payload); releasing again returns `ticketIds: []` and `replayed: true`.
+   */
+  async release(holdId, { reason = 'CANCELLED' } = {}) {
+    if (typeof holdId !== 'string' || !UUID_RE.test(holdId)) throw bad('holdId must be a UUID');
+    if (!RELEASE_REASONS.includes(reason)) throw bad(`reason must be one of ${RELEASE_REASONS.join(', ')}`);
+    return this.#run('release', async (tx) => {
+      const hold = await lockHold(tx, holdId);
+      if (hold.status === 'CONFIRMED') throw new InventoryError(409, 'hold_confirmed', 'a confirmed hold cannot be released');
+      if (hold.status === 'RELEASED' || hold.status === 'EXPIRED') {
+        return { holdId, eventId: hold.event_id, status: hold.status, reason, ticketIds: [], replayed: true };
+      }
+      const { rows } = await tx.query(
+        `UPDATE tickets SET status = 'AVAILABLE', hold_id = NULL WHERE hold_id = $1 AND status = 'HELD' RETURNING id`,
+        [holdId],
+      );
+      const status = reason === 'EXPIRED' ? 'EXPIRED' : 'RELEASED';
+      await tx.query('UPDATE holds SET status = $2 WHERE id = $1', [holdId, status]);
+      return { holdId, eventId: hold.event_id, status, reason, ticketIds: rows.map((r) => String(r.id)).sort(byNumber) };
+    });
+  }
+}

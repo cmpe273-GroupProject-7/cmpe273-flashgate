@@ -12,8 +12,19 @@ jobs:
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 5
+      # Tests load contracts/db/schema.sql themselves (it is idempotent).
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: flashgate
+          POSTGRES_PASSWORD: flashgate
+          POSTGRES_DB: flashgate
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U flashgate" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       REDIS_URL: redis://localhost:6379
+      DATABASE_URL: postgres://flashgate:flashgate@localhost:5432/flashgate
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

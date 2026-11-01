@@ -1,10 +1,16 @@
-import { createApp, start, env } from '@flashgate/common';
+import { start, env, createPool } from '@flashgate/common';
+import { buildApp } from './app.js';
 
 const SERVICE = 'inventory';
 const PORT = Number(env('PORT', '3005'));
 
-const { app } = createApp(SERVICE);
+const pool = createPool(); // DATABASE_URL, PG_POOL_MAX
+const { app } = buildApp({
+  pool,
+  holdTtlSeconds: Number(env('HOLD_TTL_SECONDS', '300')),
+});
 
-// TODO(Juilee): Inventory service: atomic hold/confirm/release with TTL against PostgreSQL unique constraints; hold expiry worker
+// TODO(Juilee, J4): hold expiry worker (HELD past expires_at -> EXPIRED, write inventory-released)
 
-start(app, SERVICE, PORT);
+const server = start(app, SERVICE, PORT);
+server.on('close', () => pool.end());
