@@ -12,7 +12,7 @@
     "payload": {
       "type": "object",
       "required": ["holdId","eventId","ticketIds","reason"],
-      "properties": { "holdId": {"type":"string"}, "eventId": {"type":"string"}, "ticketIds": {"type":"array","items":{"type":"string"}}, "reason": {"enum":["PAYMENT_FAILED","EXPIRED","CANCELLED"]} }
+      "properties": { "holdId": {"type":"string"}, "eventId": {"type":"string"}, "ticketIds": {"type":"array","items":{"type":"string"}}, "reason": {"enum":["PAYMENT_FAILED","PAYMENT_TIMEOUT","EXPIRED","CANCELLED"]}, "userId": {"type":"string"} }
     }
   }
 }
