@@ -8,7 +8,7 @@ Run locally: `npm run dev -w @flashgate/outbox-publisher` (needs `npm install` a
 Exposes `/healthz` and `/metrics` automatically via `@flashgate/common`.
 
 ## Status
-- [ ] Skeleton running
+- [x] Skeleton running
 - [ ] Core logic
 - [ ] Tests
 - [ ] Metrics & dashboard panel
