@@ -11,7 +11,7 @@ Cluster-safe: keys for one event share the hash tag `{evt:<eventId>}` so Lua scr
 | `{evt:<eid>}:admitted` | hash | admission | **queue token -> admission token (JWT)**. Admission removes the token from `:queue` and writes it here in one step; ingress reads it to report `ADMITTED` |
 | `{evt:<eid>}:admit_rate` | string (number) | admission | current admission rate in users/second; ingress uses it for `estimatedWaitSeconds` (falls back to `DEFAULT_ADMIT_RATE`) |
 | `{evt:<eid>}:inflight` | string (int) | admission | current bounded in-flight count |
-| `admission:used:<jti>` | string, TTL | gateway | replay protection |
+| `admission:used:<jti>` | string, TTL | gateway | replay protection; value = the `Idempotency-Key` that consumed the token, TTL = the token's remaining lifetime |
 | `idem:<key>` | string, TTL | booking | stored response for idempotency keys |
 | `avail:<eid>` | hash | projector | read model: availability counts |
 | `events:list` | string (json) | projector | read model: event listing |

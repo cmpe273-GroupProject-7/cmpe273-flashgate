@@ -80,7 +80,7 @@ services:
   ingress-2:        { <<: *ingress }
   ingress-3:        { <<: *ingress }
   admission:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: admission } },        ports: ["3002:3002"] }
-  gateway:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: gateway } },          ports: ["3003:3003"] }
+  gateway:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: gateway } },          ports: ["3003:3003"], environment: { <<: *service-env, BOOKING_URL: "http://booking:3004" } }
   booking:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: booking } },          ports: ["3004:3004"] }
   inventory:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: inventory } },        ports: ["3005:3005"] }
   saga:             { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: saga } },             ports: ["3006:3006"] }
