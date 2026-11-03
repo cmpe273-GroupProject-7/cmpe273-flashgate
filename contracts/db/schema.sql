@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS outbox (
   failed_at    TIMESTAMPTZ,
   last_error   TEXT
 );
+-- Databases created from the v1 schema have outbox without these columns (CREATE TABLE above is skipped).
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS failed_at TIMESTAMPTZ,
+                   ADD COLUMN IF NOT EXISTS last_error TEXT;
 CREATE INDEX IF NOT EXISTS outbox_unpublished_idx ON outbox (id) WHERE published_at IS NULL AND failed_at IS NULL;
 
 -- Idempotent consumers (owner: Sukruti).
