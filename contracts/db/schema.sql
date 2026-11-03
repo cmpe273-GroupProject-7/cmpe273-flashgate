@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS bookings (
 );
 
 -- Transactional outbox (owner: Sukruti). Written in the same DB transaction as the state change.
+-- payload holds only the inner event payload; the publisher builds the envelope (see events/README.md).
+-- A row the publisher can't send (malformed payload, unknown topic) gets failed_at + last_error and is skipped.
 CREATE TABLE IF NOT EXISTS outbox (
   id           BIGSERIAL PRIMARY KEY,
   event_id     UUID NOT NULL UNIQUE,
@@ -49,9 +51,14 @@ CREATE TABLE IF NOT EXISTS outbox (
   key          TEXT NOT NULL,
   payload      JSONB NOT NULL,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-  published_at TIMESTAMPTZ
+  published_at TIMESTAMPTZ,
+  failed_at    TIMESTAMPTZ,
+  last_error   TEXT
 );
-CREATE INDEX IF NOT EXISTS outbox_unpublished_idx ON outbox (id) WHERE published_at IS NULL;
+-- Databases created from the v1 schema have outbox without these columns (CREATE TABLE above is skipped).
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS failed_at TIMESTAMPTZ,
+                   ADD COLUMN IF NOT EXISTS last_error TEXT;
+CREATE INDEX IF NOT EXISTS outbox_unpublished_idx ON outbox (id) WHERE published_at IS NULL AND failed_at IS NULL;
 
 -- Idempotent consumers (owner: Sukruti).
 CREATE TABLE IF NOT EXISTS processed_events (
@@ -59,6 +66,46 @@ CREATE TABLE IF NOT EXISTS processed_events (
   event_id     UUID NOT NULL,
   processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (consumer, event_id)
+);
+
+-- Saga's record of each booking it is orchestrating (owner: Sukruti). Filled from booking-created,
+-- so later steps (payment result, timeout) have the user, seats and amount without asking anyone.
+CREATE TABLE IF NOT EXISTS saga_state (
+  hold_id          UUID PRIMARY KEY,
+  event_id         TEXT NOT NULL,
+  user_id          TEXT NOT NULL,
+  ticket_ids       TEXT[] NOT NULL,
+  amount_cents     INTEGER NOT NULL,
+  status           TEXT NOT NULL CHECK (status IN ('HELD','PAYMENT_PENDING','CANCELLING','CONFIRMED','RELEASED')),
+  payment_id       TEXT,
+  payment_deadline TIMESTAMPTZ,
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS saga_state_deadline_idx ON saga_state (payment_deadline) WHERE status = 'PAYMENT_PENDING';
+
+-- Mock payments, one per hold (owner: Sukruti). idempotency_key makes redelivered requests safe;
+-- deadline + conditional status updates let a timeout cancel and a late success never both win.
+CREATE TABLE IF NOT EXISTS payments (
+  hold_id         UUID PRIMARY KEY,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  payment_id      TEXT UNIQUE,
+  user_id         TEXT NOT NULL,
+  amount_cents    INTEGER NOT NULL,
+  payment_method  TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('PROCESSING','SUCCEEDED','FAILED','CANCELLED')),
+  failure_reason  TEXT,
+  deadline        TIMESTAMPTZ NOT NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- One notification per booking outcome (owner: Sukruti). Claimed before sending, so redeliveries
+-- and two events about the same outcome never message the user twice.
+CREATE TABLE IF NOT EXISTS notifications_sent (
+  hold_id UUID NOT NULL,
+  kind    TEXT NOT NULL CHECK (kind IN ('CONFIRMED','PAYMENT_FAILED','PAYMENT_TIMEOUT','EXPIRED','CANCELLED')),
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (hold_id, kind)
 );
 
 -- Demo seed: one event with 500 tickets (raise for load tests).

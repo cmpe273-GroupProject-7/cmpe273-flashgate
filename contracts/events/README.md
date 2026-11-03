@@ -6,9 +6,17 @@ Every message uses this envelope; `payload` is defined per topic in the sibling 
 { "eventId": "uuid", "type": "booking-created", "version": 1,
   "occurredAt": "2026-11-10T18:00:00Z", "aggregateId": "<holdId>", "payload": { } }
 ```
-- Message key = `aggregateId` (keeps per-booking ordering within a partition).
-- Consumers MUST be idempotent: record `(consumer, eventId)` in `processed_events` in the same transaction as the side effect.
-- After N failed retries, publish to `<topic>.dlq`.
+- Message key = `aggregateId` (keeps per-booking ordering within a partition). `aggregateId` = `payload.holdId` = outbox `key`.
+- Two fields are named `eventId`. The envelope `eventId` is the message's own UUID and the only dedupe key; `payload.eventId` is the concert (`events.id`). Never dedupe on `payload.eventId`.
+- Consumers MUST be idempotent: record `(consumer, eventId)` in `processed_events` in the same transaction as the side effect. If the side effect is not in Postgres (e.g. Redis), record the `eventId` atomically in that same store, or make the side effect safe to repeat.
+- Retries: a failing handler is retried 5 times with exponential backoff and jitter (about 1s, 2s, 4s, 8s, 16s), then the message is published unchanged to `<topic>.dlq`. A malformed message (not JSON, or not a valid envelope) goes to `<topic>.dlq` straight away. DLQ copies carry headers `dlq-consumer`, `dlq-error`, `dlq-attempts`, `dlq-original` (topic/partition/offset) and `dlq-failed-at`.
+- `ticketIds` are `tickets.id` (BIGINT) sent as text, e.g. `"101"`. Keep and compare them as text.
+- Topics are created with 1 partition by default (compose auto-create). Ordering only matters per booking, which the key guarantees for any partition count.
+
+### Outbox
+
+- `outbox.payload` holds only the inner payload. The publisher builds the envelope: `eventId` = `event_id`, `type` = `topic`, `aggregateId` = `key`, `occurredAt` = `created_at`, `version` = 1. A resend reuses `event_id`; never generate a new one.
+- Run exactly one active outbox-publisher. Two active publishers can send one booking's events out of order.
 
 | Topic | Published by | Consumed by |
 |---|---|---|
@@ -27,4 +35,6 @@ Every message uses this envelope; `payload` is defined per topic in the sibling 
 4. payment writes `payment-succeeded` or `payment-failed`.
 5. saga confirms the hold and emits `booking-confirmed`, or releases it (inventory emits `inventory-released`, reason `PAYMENT_FAILED`).
 
-A hold still `HELD` past `expires_at` is released by the expiry worker (`inventory-released`, reason `EXPIRED`). A `PAYMENT_PENDING` hold is never expired by the worker; the saga owns it and releases it on `payment-failed` or its own payment timeout, so a payment in flight cannot race the expiry.
+A hold still `HELD` past `expires_at` is released by the expiry worker (`inventory-released`, reason `EXPIRED`). A `PAYMENT_PENDING` hold is never expired by the worker; the saga owns it and releases it on `payment-failed` (reason `PAYMENT_FAILED`). On its own payment timeout the saga first asks payment to cancel, while the seats stay held: if the cancel wins, the saga releases the hold (reason `PAYMENT_TIMEOUT`); if payment had already succeeded before its deadline, the saga confirms instead. Payment never completes a charge after the deadline, so a late payment cannot charge someone whose seats were given away.
+
+Release reasons the saga sends in the `/release` body (copied by inventory into `inventory-released.reason`): `PAYMENT_FAILED`, `PAYMENT_TIMEOUT`. `userId` on `payment-*` and `inventory-released` is optional and lets notification address the user.

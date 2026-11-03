@@ -12,7 +12,7 @@
     "payload": {
       "type": "object",
       "required": ["holdId","paymentId","amountCents"],
-      "properties": { "holdId": {"type":"string"}, "paymentId": {"type":"string"}, "amountCents": {"type":"integer"} }
+      "properties": { "holdId": {"type":"string"}, "paymentId": {"type":"string"}, "amountCents": {"type":"integer"}, "userId": {"type":"string"} }
     }
   }
 }

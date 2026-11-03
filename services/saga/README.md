@@ -8,7 +8,7 @@ Run locally: `npm run dev -w @flashgate/saga` (needs `npm install` at repo root 
 Exposes `/healthz` and `/metrics` automatically via `@flashgate/common`.
 
 ## Status
-- [ ] Skeleton running
+- [x] Skeleton running
 - [ ] Core logic
 - [ ] Tests
 - [ ] Metrics & dashboard panel

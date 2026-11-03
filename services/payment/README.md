@@ -8,7 +8,7 @@ Run locally: `npm run dev -w @flashgate/payment` (needs `npm install` at repo ro
 Exposes `/healthz` and `/metrics` automatically via `@flashgate/common`.
 
 ## Status
-- [ ] Skeleton running
+- [x] Skeleton running
 - [ ] Core logic
 - [ ] Tests
 - [ ] Metrics & dashboard panel
