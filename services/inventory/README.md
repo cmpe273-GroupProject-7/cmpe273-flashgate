@@ -31,10 +31,12 @@ but accepts `PAYMENT_PENDING` at any time: once payment has started the saga own
 |---|---|---|---|---|
 | POST | `/inventory/holds` | `{ eventId, userId, quantity (1-4), holdId (uuid), ttlSeconds?, idempotencyKey? }` | `201` new hold, `200` same `holdId` replayed | `400 bad_request`, `404 event_not_found`, `409 sold_out`, `409 idempotency_key_conflict` |
 | GET | `/inventory/holds/{holdId}` | | `200` | `404 hold_not_found` |
-| POST | `/inventory/holds/{holdId}/confirm` | | `200` (idempotent) | `404`, `409 hold_not_active` (released/expired), `409 hold_expired` |
-| POST | `/inventory/holds/{holdId}/release` | `{ reason?: PAYMENT_FAILED \| EXPIRED \| CANCELLED }` | `200` (idempotent) | `404`, `409 hold_confirmed` |
+| POST | `/inventory/holds/{holdId}/confirm` | `{ paymentId? }` | `200` (idempotent) | `404`, `409 hold_not_active` (released/expired), `409 hold_expired` |
+| POST | `/inventory/holds/{holdId}/release` | `{ reason?: PAYMENT_FAILED \| PAYMENT_TIMEOUT \| EXPIRED \| CANCELLED }` | `200` (idempotent) | `404`, `409 hold_confirmed` |
 
-Hold / get / confirm return `{ holdId, eventId, userId, status, ticketIds, expiresAt }`. Release returns
+Hold / get / confirm return `{ holdId, eventId, userId, status, ticketIds, expiresAt }`. Confirm also writes the
+hold's single `bookings` row (`CONFIRMED`, `payment_id`) in the same transaction and adds `bookingId` and `paymentId`
+to its response; a repeat confirm can fill in a missing `paymentId` but never replaces one. Release returns
 `{ holdId, eventId, status, reason, ticketIds }`, where `ticketIds` are the seats this call put back (the
 `inventory-released` payload); releasing again returns `ticketIds: []`. `ttlSeconds` defaults to `HOLD_TTL_SECONDS`;
 `idempotencyKey` (stored in `holds.idempotency_key`) defaults to `holdId`. Booking should pass the client's `Idempotency-Key`.
@@ -66,12 +68,14 @@ and confirm racing release on the same hold. Removing `FOR UPDATE SKIP LOCKED` m
 
 ## Open items
 - **J4:** expiry worker (`HELD` past `expires_at` -> `EXPIRED`, seats back) and an `inventory-released` outbox row
-  on every release. The row format (`outbox.payload` = full envelope or just `payload`?) follows Sukruti's S1 publisher.
-- Who writes `bookings` on confirm (saga or booking) is still open; inventory only moves `tickets` and `holds`.
+  on every release. Per Sukruti's X2 contract review, `outbox.payload` holds only the inner payload (the publisher
+  builds the envelope) and the payload may carry `userId`.
+- `PAYMENT_TIMEOUT` and confirm's `{ paymentId }` follow the X2 contract review (`sukruti/x2-contract-review`), which
+  updates `booking.yaml` and `inventory-released.json` to match.
 
 ## Status
 - [x] Skeleton running
 - [x] Core logic: hold / confirm / release with `FOR UPDATE SKIP LOCKED` (J1)
-- [x] Tests: 1000 holds on 500 seats -> exactly 500, all-or-nothing, replay, confirm/release race, metrics
+- [x] Tests: 1000 holds on 500 seats -> exactly 500, all-or-nothing, replay, confirm/release race, bookings row, metrics
 - [ ] Hold expiry worker + `inventory-released` outbox row (J4)
 - [ ] Metrics & dashboard panel

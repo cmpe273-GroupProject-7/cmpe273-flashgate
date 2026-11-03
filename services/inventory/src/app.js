@@ -48,11 +48,12 @@ export function buildApp({ pool, holdTtlSeconds = 300 }) {
     res.json(await store.get(req.params.holdId));
   }));
 
+  // { paymentId? } stored on the booking row
   app.post('/inventory/holds/:holdId/confirm', handle(async (req, res) => {
-    res.json(await store.confirm(req.params.holdId));
+    res.json(await store.confirm(req.params.holdId, { paymentId: req.body?.paymentId }));
   }));
 
-  // { reason?: PAYMENT_FAILED | EXPIRED | CANCELLED } (default CANCELLED)
+  // { reason?: PAYMENT_FAILED | PAYMENT_TIMEOUT | EXPIRED | CANCELLED } (default CANCELLED)
   app.post('/inventory/holds/:holdId/release', handle(async (req, res) => {
     const { replayed, ...body } = await store.release(req.params.holdId, { reason: req.body?.reason });
     res.json(body);

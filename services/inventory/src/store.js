@@ -11,13 +11,15 @@ import { withTransaction } from '@flashgate/common';
  *
  * confirm/release lock the holds row first (SELECT ... FOR UPDATE), so calls on one hold run one at a time
  * and a repeated call is a no-op. Ticket status: AVAILABLE -> HELD -> SOLD, or HELD -> AVAILABLE on release.
+ * Confirm also writes the hold's one `bookings` row (with the saga's paymentId) in the same transaction.
  */
 
 const ID_RE = /^[A-Za-z0-9_.@-]{1,64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_QUANTITY = 4;
 export const MAX_TTL_SECONDS = 3600;
-export const RELEASE_REASONS = ['PAYMENT_FAILED', 'EXPIRED', 'CANCELLED'];
+// The inventory-released reasons; the saga sends PAYMENT_FAILED / PAYMENT_TIMEOUT (contracts/events/README.md).
+export const RELEASE_REASONS = ['PAYMENT_FAILED', 'PAYMENT_TIMEOUT', 'EXPIRED', 'CANCELLED'];
 
 export class InventoryError extends Error {
   /** @param {number} status HTTP status  @param {string} code JSON `error` field */
@@ -157,9 +159,16 @@ export class InventoryStore {
     return toView(rows[0]);
   }
 
-  /** HELD/PAYMENT_PENDING -> CONFIRMED, tickets HELD -> SOLD. Confirming twice returns the same result. */
-  async confirm(holdId) {
+  /**
+   * HELD/PAYMENT_PENDING -> CONFIRMED, tickets HELD -> SOLD, and the `bookings` row (status CONFIRMED, payment_id).
+   * Returns the hold view plus `bookingId` and `paymentId`. Confirming twice returns the same booking; a later
+   * call can fill in a paymentId the first one lacked, but never replaces one.
+   */
+  async confirm(holdId, { paymentId } = {}) {
     if (typeof holdId !== 'string' || !UUID_RE.test(holdId)) throw bad('holdId must be a UUID');
+    if (paymentId != null && (typeof paymentId !== 'string' || paymentId.length < 1 || paymentId.length > 200)) {
+      throw bad('paymentId must be a string of 1-200 characters');
+    }
     return this.#run('confirm', async (tx) => {
       const hold = await lockHold(tx, holdId);
       if (hold.status === 'RELEASED' || hold.status === 'EXPIRED') {
@@ -171,8 +180,15 @@ export class InventoryStore {
         await tx.query(`UPDATE tickets SET status = 'SOLD' WHERE hold_id = $1 AND status = 'HELD'`, [holdId]);
         await tx.query(`UPDATE holds SET status = 'CONFIRMED' WHERE id = $1`, [holdId]);
       }
+      const { rows: [booking] } = await tx.query(
+        `INSERT INTO bookings (id, hold_id, user_id, payment_id, status)
+         VALUES (gen_random_uuid(), $1, $2, $3, 'CONFIRMED')
+         ON CONFLICT (hold_id) DO UPDATE SET payment_id = COALESCE(bookings.payment_id, EXCLUDED.payment_id)
+         RETURNING id, payment_id`,
+        [holdId, hold.user_id, paymentId ?? null],
+      );
       const { rows } = await tx.query(VIEW_SQL, [holdId]);
-      return toView(rows[0]);
+      return { ...toView(rows[0]), bookingId: booking.id, paymentId: booking.payment_id };
     });
   }
 

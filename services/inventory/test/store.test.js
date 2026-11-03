@@ -119,6 +119,38 @@ test('release returns tickets to the pool once; reason EXPIRED marks the hold EX
   } finally { await cleanup(pool, eventId); }
 });
 
+test('confirm writes one bookings row; a repeat fills in a missing paymentId but never replaces it', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const eventId = await seedEvent(pool, 10);
+  try {
+    const hold = await store.hold(req(eventId));
+    const first = await store.confirm(hold.holdId);
+    assert.equal(first.paymentId, null);
+    assert.match(first.bookingId, /^[0-9a-f-]{36}$/);
+
+    const withPayment = await store.confirm(hold.holdId, { paymentId: 'pay_123' });
+    assert.deepEqual([withPayment.bookingId, withPayment.paymentId], [first.bookingId, 'pay_123']);
+    const again = await store.confirm(hold.holdId, { paymentId: 'pay_other' });
+    assert.equal(again.paymentId, 'pay_123', 'a recorded payment is never replaced');
+
+    const { rows } = await pool.query('SELECT id, user_id, payment_id, status FROM bookings WHERE hold_id = $1', [hold.holdId]);
+    assert.deepEqual(rows, [{ id: first.bookingId, user_id: 'alice', payment_id: 'pay_123', status: 'CONFIRMED' }]);
+  } finally { await cleanup(pool, eventId); }
+});
+
+test('release accepts the saga reasons PAYMENT_FAILED and PAYMENT_TIMEOUT', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const eventId = await seedEvent(pool, 4);
+  try {
+    for (const reason of ['PAYMENT_FAILED', 'PAYMENT_TIMEOUT']) {
+      const hold = await store.hold(req(eventId));
+      const released = await store.release(hold.holdId, { reason });
+      assert.deepEqual([released.status, released.reason, released.ticketIds.length], ['RELEASED', reason, 2]);
+    }
+    assert.deepEqual(await ticketCounts(pool, eventId), { AVAILABLE: 4, HELD: 0, SOLD: 0 });
+  } finally { await cleanup(pool, eventId); }
+});
+
 test('unknown holds and events are 404s; bad input is rejected before touching the DB', async (t) => {
   if (skipIfNoPg(t)) return;
   const eventId = await seedEvent(pool, 2);
@@ -137,6 +169,7 @@ test('unknown holds and events are 404s; bad input is rejected before touching t
     }
     assert.equal(await code(store.release(missing, { reason: 'BECAUSE' })), 'bad_request');
     assert.equal(await code(store.confirm('nope')), 'bad_request');
+    assert.equal(await code(store.confirm(missing, { paymentId: 42 })), 'bad_request');
     assert.deepEqual(await ticketCounts(pool, eventId), { AVAILABLE: 2, HELD: 0, SOLD: 0 });
   } finally { await cleanup(pool, eventId); }
 });

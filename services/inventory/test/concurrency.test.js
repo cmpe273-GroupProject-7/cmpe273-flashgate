@@ -116,6 +116,16 @@ test('confirm racing release on the same hold: exactly one wins, tickets end SOL
     }
     const confirmed = races.filter((r) => r.confirm === 200).length;
     assert.deepEqual(await ticketCounts(pool, eventId), { AVAILABLE: 200 - 2 * confirmed, HELD: 0, SOLD: 2 * confirmed });
+    // Exactly the holds that won confirm have a booking; a released hold never does.
+    const { rows } = await pool.query(
+      `SELECT b.hold_id FROM bookings b JOIN holds h ON h.id = b.hold_id WHERE h.event_id = $1 AND h.status = 'CONFIRMED'`,
+      [eventId],
+    );
+    const { rows: [{ n: total }] } = await pool.query(
+      'SELECT count(*)::int AS n FROM bookings WHERE hold_id IN (SELECT id FROM holds WHERE event_id = $1)',
+      [eventId],
+    );
+    assert.deepEqual([rows.length, total], [confirmed, confirmed]);
   } finally {
     await cleanup(pool, eventId);
   }
