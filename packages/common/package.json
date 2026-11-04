@@ -8,6 +8,7 @@
   "scripts": { "test": "node --test" },
   "dependencies": {
     "express": "^4.21.0",
+    "kafkajs": "^2.2.4",
     "pg": "^8.23.1",
     "prom-client": "^15.1.3"
   }
