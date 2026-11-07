@@ -1,32 +1,63 @@
 import { log } from '@flashgate/common';
+import { StaticFeedback, rateFor } from './feedback.js';
 
 const SERVICE = 'admission';
 
 /**
- * Fixed-rate admission loop (T1). Every tick each event earns rate * elapsed seconds of credit and admits
- * floor(credit) users. Credit is not banked while the queue is empty, so a quiet period never turns into a
- * burst. T4 replaces the fixed rate with a token bucket + bounded in-flight; T7 feeds it real DB metrics.
+ * Adaptive admission loop (T4): a token bucket per event, bounded by an in-flight cap.
+ *
+ * Every tick:
+ *   1. rate = rateFor(feedback.sample()), between minRate and baseRate (static feedback for now, real
+ *      booking/inventory metrics in T7).
+ *   2. Each event's bucket gains rate * elapsed tokens, capped at `burst`. Bucket size is what bounds a burst
+ *      after an idle period; with the default burst = baseRate that is at most one second's worth.
+ *   3. n = min(floor(tokens), maxBatch, maxInflight - inflight). The Admitter enforces the cap again inside
+ *      its Lua script, so concurrent admission replicas can't overshoot it either.
+ *   4. Tokens are spent only for users actually admitted (or dropped as corrupt), so a full in-flight window
+ *      or an empty queue leaves them in the bucket, up to `burst`.
  */
 export class AdmissionController {
   /**
    * @param {import('./admitter.js').Admitter} admitter
-   * @param {{ rate: number, maxBatch?: number, tickMs?: number, discoverEveryMs?: number,
-   *           events?: string[], metrics?: { admitted: any, rate: any }, now?: () => number }} opts
+   * @param {{ rate: number, minRate?: number, burst?: number, maxBatch?: number, tickMs?: number,
+   *           discoverEveryMs?: number, events?: string[], feedback?: { sample(): number | Promise<number> },
+   *           metrics?: { admitted: any, rate: any }, now?: () => number }} opts
+   *   rate: base (maximum) rate in users/second; minRate: floor the feedback can push it down to.
    */
-  constructor(admitter, { rate, maxBatch = 500, tickMs = 200, discoverEveryMs = 5000, events = [], metrics, now = Date.now }) {
+  constructor(admitter, {
+    rate, minRate = 0, burst = rate, maxBatch = 500, tickMs = 200, discoverEveryMs = 5000,
+    events = [], feedback = new StaticFeedback(1), metrics, now = Date.now,
+  }) {
     this.admitter = admitter;
+    this.baseRate = rate;
+    this.minRate = minRate;
+    this.burst = Math.max(1, burst);
     this.rate = rate;
     this.maxBatch = maxBatch;
     this.tickMs = tickMs;
     this.discoverEveryMs = discoverEveryMs;
     this.fixedEvents = events;
+    this.feedback = feedback;
     this.metrics = metrics;
     this.now = now;
-    this.credit = new Map();
+    this.tokens = new Map();
     this.events = new Set(events);
     this.lastTick = now();
     this.lastDiscover = -Infinity;
     this.timer = null;
+  }
+
+  async #updateRate() {
+    let factor = 1;
+    try {
+      factor = await this.feedback.sample();
+    } catch (err) {
+      // A broken feedback source must never speed admission up: keep the current rate.
+      log(SERVICE, 'warn', 'feedback sample failed, keeping rate', { message: err.message });
+      return this.rate;
+    }
+    this.rate = rateFor(factor, { baseRate: this.baseRate, minRate: this.minRate });
+    return this.rate;
   }
 
   /** One pass over all known events. Exposed for tests; the loop calls it every tickMs. */
@@ -40,15 +71,18 @@ export class AdmissionController {
       for (const e of await this.admitter.discoverEvents()) this.events.add(e);
     }
 
+    const rate = await this.#updateRate();
     let total = 0;
     for (const eventId of this.events) {
-      const credit = Math.min(this.maxBatch, (this.credit.get(eventId) ?? 0) + this.rate * elapsed);
-      const n = Math.floor(credit);
+      const tokens = Math.min(this.burst, (this.tokens.get(eventId) ?? 0) + rate * elapsed);
+      const room = Number.isFinite(this.admitter.maxInflight)
+        ? Math.max(0, this.admitter.maxInflight - (await this.admitter.inflight(eventId)))
+        : Infinity;
+      const n = Math.min(Math.floor(tokens), this.maxBatch, room);
       const { admitted, dropped } = await this.admitter.admit(eventId, n);
-      // Spend what was used; if the queue ran dry, forget the rest instead of saving it up.
-      this.credit.set(eventId, admitted + dropped < n ? 0 : credit - n);
-      await this.admitter.setRate(eventId, this.rate);
-      this.metrics?.rate.set({ event: eventId }, this.rate);
+      this.tokens.set(eventId, Math.max(0, tokens - admitted - dropped));
+      await this.admitter.setRate(eventId, rate);
+      this.metrics?.rate.set({ event: eventId }, rate);
       if (admitted) this.metrics?.admitted.inc({ event: eventId }, admitted);
       total += admitted;
     }
