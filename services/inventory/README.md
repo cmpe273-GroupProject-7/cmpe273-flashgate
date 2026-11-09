@@ -39,7 +39,8 @@ hold's single `bookings` row (`CONFIRMED`, `payment_id`) in the same transaction
 to its response; a repeat confirm can fill in a missing `paymentId` but never replaces one. Release returns
 `{ holdId, eventId, status, reason, ticketIds }`, where `ticketIds` are the seats this call put back (the
 `inventory-released` payload); releasing again returns `ticketIds: []`. `ttlSeconds` defaults to `HOLD_TTL_SECONDS`;
-`idempotencyKey` (stored in `holds.idempotency_key`) defaults to `holdId`. Booking should pass the client's `Idempotency-Key`.
+`idempotencyKey` (stored in `holds.idempotency_key`) defaults to `holdId`. Booking relies on that default: it derives
+`holdId` from the user and the client's `Idempotency-Key`, so a retried reserve always asks for the same hold.
 
 ```bash
 H=$(node -e "console.log(crypto.randomUUID())")
