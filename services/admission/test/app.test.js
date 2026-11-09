@@ -22,8 +22,9 @@ test('exports the admission metrics from contracts/metrics.md', async (t) => {
     const metrics = await (await fetch(`${base}/metrics`)).text();
     assert.match(metrics, new RegExp(`admission_rate\\{[^}]*event="${eventId}"[^}]*\\} 5`));
     assert.match(metrics, new RegExp(`admission_admitted_total\\{[^}]*event="${eventId}"[^}]*\\} 1`));
-    assert.match(metrics, new RegExp(`admission_inflight\\{[^}]*event="${eventId}"[^}]*\\} 0`));
-    assert.deepEqual(await (await fetch(`${base}/admission/status`)).json(), { rate: 5, events: [eventId] });
+    assert.match(metrics, new RegExp(`admission_inflight\\{[^}]*event="${eventId}"[^}]*\\} 1`));
+    assert.deepEqual(await (await fetch(`${base}/admission/status`)).json(),
+      { rate: 5, baseRate: 5, minRate: 0, burst: 5, maxInflight: null, events: [eventId] });
   } finally {
     server.close();
     await cleanup(redis, eventId);

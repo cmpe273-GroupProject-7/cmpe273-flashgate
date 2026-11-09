@@ -14,13 +14,24 @@ import { signAdmissionToken } from '@flashgate/common';
  * admit anyone twice: the loser's ZREM returns 0 and its token is thrown away.
  */
 
-// KEYS: queue, admitted, owners. ARGV: (queueToken, admissionToken) pairs; '' = drop without admitting.
+// KEYS: queue, admitted, owners, leases, inflight.
+// ARGV: nowMs, leaseMs, maxInflight (-1 = unbounded), then (queueToken, admissionToken) pairs; '' = drop.
+// Expired leases are cleared first, then users are admitted in the order given until the in-flight cap is
+// reached; the rest stay in :queue untouched (their pre-signed tokens are thrown away). Because the cap is
+// checked inside the script, any number of admission replicas together never exceed it.
 const ADMIT_LUA = `
+local now, leaseMs, cap = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', now)
+local inflight = redis.call('ZCARD', KEYS[4])
 local admitted, dropped = 0, 0
-for i = 1, #ARGV, 2 do
+for i = 4, #ARGV, 2 do
+  local isDrop = ARGV[i + 1] == ''
+  if not isDrop and cap >= 0 and inflight >= cap then break end
   if redis.call('ZREM', KEYS[1], ARGV[i]) == 1 then
-    if ARGV[i + 1] ~= '' then
+    if not isDrop then
       redis.call('HSET', KEYS[2], ARGV[i], ARGV[i + 1])
+      redis.call('ZADD', KEYS[4], now + leaseMs, ARGV[i])
+      inflight = inflight + 1
       admitted = admitted + 1
     else
       dropped = dropped + 1
@@ -28,7 +39,17 @@ for i = 1, #ARGV, 2 do
     redis.call('HDEL', KEYS[3], ARGV[i])
   end
 end
-return {admitted, dropped}
+redis.call('SET', KEYS[5], inflight)
+return {admitted, dropped, inflight}
+`;
+
+// KEYS: leases, inflight. ARGV: nowMs, queueToken. Ends a user's lease early (checkout finished or abandoned).
+const RELEASE_LUA = `
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', tonumber(ARGV[1]))
+local removed = redis.call('ZREM', KEYS[1], ARGV[2])
+local inflight = redis.call('ZCARD', KEYS[1])
+redis.call('SET', KEYS[2], inflight)
+return {removed, inflight}
 `;
 
 export const tag = (eventId) => `{evt:${eventId}}`;
@@ -38,27 +59,49 @@ export const keys = {
   admitted: (e) => `${tag(e)}:admitted`,
   admitRate: (e) => `${tag(e)}:admit_rate`,
   inflight: (e) => `${tag(e)}:inflight`,
+  leases: (e) => `${tag(e)}:leases`,
 };
 const QUEUE_KEY_RE = /^\{evt:([A-Za-z0-9_.@-]{1,64})\}:queue$/;
 
 export class Admitter {
   /**
    * @param {import('ioredis').Redis} redis
-   * @param {{ secret: string, tokenTtlSeconds?: number }} opts
+   * @param {{ secret: string, tokenTtlSeconds?: number, maxInflight?: number, leaseSeconds?: number,
+   *           now?: () => number }} opts
+   *   maxInflight: cap on admitted users holding a lease (Infinity = no cap).
+   *   leaseSeconds: how long an admitted user counts as in flight unless released earlier.
    */
-  constructor(redis, { secret, tokenTtlSeconds = 300 }) {
+  constructor(redis, { secret, tokenTtlSeconds = 300, maxInflight = Infinity, leaseSeconds = 600, now = Date.now }) {
     if (!secret) throw new Error('ADMISSION_SECRET is required');
     this.redis = redis;
     this.secret = secret;
     this.tokenTtlSeconds = tokenTtlSeconds;
-    this.redis.defineCommand('admitBatch', { numberOfKeys: 3, lua: ADMIT_LUA });
+    this.maxInflight = maxInflight;
+    this.leaseMs = leaseSeconds * 1000;
+    this.now = now;
+    this.redis.defineCommand('admitBatch', { numberOfKeys: 5, lua: ADMIT_LUA });
+    this.redis.defineCommand('releaseLease', { numberOfKeys: 2, lua: RELEASE_LUA });
   }
 
-  /** Admit up to n of the oldest waiting users. Returns { admitted, dropped, users: [{ queueToken, userId, seq }] }. */
+  #runAdmit(eventId, args) {
+    const cap = Number.isFinite(this.maxInflight) ? Math.max(0, Math.floor(this.maxInflight)) : -1;
+    return this.redis.admitBatch(
+      keys.queue(eventId), keys.admitted(eventId), keys.owners(eventId), keys.leases(eventId), keys.inflight(eventId),
+      this.now(), this.leaseMs, cap, ...args,
+    );
+  }
+
+  /**
+   * Admit up to n of the oldest waiting users, never taking the in-flight count above maxInflight.
+   * Returns { admitted, dropped, inflight, users: [{ queueToken, userId, seq }] }.
+   */
   async admit(eventId, n) {
-    if (n <= 0) return { admitted: 0, dropped: 0, users: [] };
-    const head = await this.redis.zrange(keys.queue(eventId), 0, n - 1, 'WITHSCORES');
-    if (head.length === 0) return { admitted: 0, dropped: 0, users: [] };
+    const head = n > 0 ? await this.redis.zrange(keys.queue(eventId), 0, n - 1, 'WITHSCORES') : [];
+    if (head.length === 0) {
+      // Nothing to admit, but still expire old leases so :inflight (and the gauge) keeps falling.
+      const [, , inflight] = await this.#runAdmit(eventId, []);
+      return { admitted: 0, dropped: 0, inflight, users: [] };
+    }
 
     const tokens = head.filter((_, i) => i % 2 === 0);
     const owners = await this.redis.hmget(keys.owners(eventId), ...tokens);
@@ -76,11 +119,18 @@ export class Admitter {
       args.push(queueToken, admissionToken);
     });
 
-    const [admitted, dropped] = await this.redis.admitBatch(
-      keys.queue(eventId), keys.admitted(eventId), keys.owners(eventId), ...args,
+    const [admitted, dropped, inflight] = await this.#runAdmit(eventId, args);
+    // If another admitter won some of these, or the in-flight cap stopped the batch early, `users`
+    // over-reports; callers only use the counts.
+    return { admitted, dropped, inflight, users };
+  }
+
+  /** End an admitted user's in-flight lease early. Returns { released: boolean, inflight }. */
+  async release(eventId, queueToken) {
+    const [removed, inflight] = await this.redis.releaseLease(
+      keys.leases(eventId), keys.inflight(eventId), this.now(), queueToken,
     );
-    // If another admitter won some of these, `users` over-reports; callers only use the counts.
-    return { admitted, dropped, users };
+    return { released: removed === 1, inflight };
   }
 
   async setRate(eventId, rate) {
