@@ -34,7 +34,10 @@ paths:
               schema:
                 type: object
                 properties: { holdId: { type: string }, ticketIds: { type: array, items: { type: string } }, expiresAt: { type: string, format: date-time } }
-        '409': { description: sold out / token already used }
+        '400': { description: 'bad body or missing Idempotency-Key (bad_request)' }
+        '404': { description: 'unknown event (event_not_found)' }
+        '409': { description: 'sold out (sold_out) / token already used / Idempotency-Key reused for a different reservation (idempotency_key_conflict)' }
+        '503': { description: 'inventory unreachable (inventory_unavailable); safe to retry with the same Idempotency-Key' }
   /bookings/{holdId}/pay:
     post:
       summary: Start payment for a hold (async; result arrives via saga)
@@ -47,9 +50,10 @@ paths:
       requestBody:
         content:
           application/json:
-            schema: { type: object, properties: { paymentMethod: { type: string, example: tok_visa } } }
+            schema: { type: object, required: [paymentMethod], properties: { paymentMethod: { type: string, example: tok_visa } } }
       responses:
         '202': { description: payment started }
+        '400': { description: 'paymentMethod or Idempotency-Key missing (bad_request)' }
         '404': { description: hold not found }
         '409': { description: hold is not HELD (already paid, released or expired) }
   /bookings/{holdId}:
