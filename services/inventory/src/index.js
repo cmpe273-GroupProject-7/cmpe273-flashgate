@@ -1,16 +1,19 @@
-import { start, env, createPool } from '@flashgate/common';
+import { env, createPool, startWithCleanup } from '@flashgate/common';
 import { buildApp } from './app.js';
 
 const SERVICE = 'inventory';
 const PORT = Number(env('PORT', '3005'));
 
 const pool = createPool(); // DATABASE_URL, PG_POOL_MAX
-const { app } = buildApp({
+const { app, expirer } = buildApp({
   pool,
   holdTtlSeconds: Number(env('HOLD_TTL_SECONDS', '300')),
+  expiryIntervalMs: Number(env('EXPIRY_INTERVAL_MS', '1000')),
+  expiryBatchSize: Number(env('EXPIRY_BATCH_SIZE', '100')),
 });
 
-// TODO(Juilee, J4): hold expiry worker (HELD past expires_at -> EXPIRED, write inventory-released)
-
-const server = start(app, SERVICE, PORT);
-server.on('close', () => pool.end());
+expirer.start();
+startWithCleanup(app, SERVICE, PORT, async () => {
+  expirer.stop();
+  await pool.end();
+});

@@ -45,6 +45,7 @@ export async function seedEvent(pool, tickets) {
 }
 
 export async function cleanup(pool, eventId) {
+  await pool.query('DELETE FROM outbox WHERE key IN (SELECT id::text FROM holds WHERE event_id = $1)', [eventId]);
   await pool.query('DELETE FROM bookings WHERE hold_id IN (SELECT id FROM holds WHERE event_id = $1)', [eventId]);
   await pool.query('DELETE FROM tickets WHERE event_id = $1', [eventId]);
   await pool.query('DELETE FROM holds WHERE event_id = $1', [eventId]);
