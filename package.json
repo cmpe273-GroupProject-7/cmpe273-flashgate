@@ -4,8 +4,14 @@
   "version": "0.1.0",
   "type": "module",
   "description": "High-concurrency ticketing / flash sale system with a distributed virtual waiting room (CMPE 273, Group 7)",
-  "engines": { "node": ">=22" },
-  "workspaces": ["packages/*", "services/*"],
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "frontend"
+  ],
   "scripts": {
     "test": "npm test --workspaces --if-present",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d redis kafka postgres prometheus grafana",
