@@ -14,7 +14,8 @@ Cluster-safe: keys for one event share the hash tag `{evt:<eventId>}` so Lua scr
 | `{evt:<eid>}:leases` | sorted set | admission | member = queue token of an admitted user, score = lease expiry (ms). Counts toward the in-flight cap until it expires or is released via `POST /admission/release` (added in T4, additive) |
 | `admission:used:<jti>` | string, TTL | gateway | replay protection; value = the `Idempotency-Key` that consumed the token, TTL = the token's remaining lifetime |
 | `idem:<key>` | string, TTL | booking | stored response for idempotency keys |
-| `avail:<eid>` | hash | projector | read model: availability counts |
+| `{evt:<eid>}:avail` | hash | projector | read model: availability counts |
+| `{evt:<eid>}:projector:processed` | set | projector | processed Kafka event IDs for deduplication |
 | `events:list` | string (json) | projector | read model: event listing |
 
 ## Queue token format (ingress)

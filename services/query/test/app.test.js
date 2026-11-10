@@ -6,7 +6,7 @@ import { buildApp } from '../src/app.js';
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const eventId = `query-test-${randomUUID()}`;
-const availabilityKey = `avail:${eventId}`;
+const availabilityKey = `{evt:${eventId}}:avail`;
 
 let redis;
 let server;

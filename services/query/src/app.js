@@ -31,7 +31,7 @@ export function buildApp({ redis }) {
     }
 
     try {
-      const data = await redis.hgetall(`avail:${eventId}`);
+      const data = await redis.hgetall(`{evt:${eventId}}:avail`);
 
       if (Object.keys(data).length === 0) {
         return res.status(404).json({
