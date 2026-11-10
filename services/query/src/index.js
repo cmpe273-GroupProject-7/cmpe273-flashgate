@@ -1,10 +1,14 @@
-import { createApp, start, env } from '@flashgate/common';
+import { Redis } from 'ioredis';
+import { start, env } from '@flashgate/common';
+import { buildApp } from './app.js';
 
 const SERVICE = 'query';
 const PORT = Number(env('PORT', '3010'));
 
-const { app } = createApp(SERVICE);
+const redis = new Redis(env('REDIS_URL', 'redis://localhost:6379'));
 
-// TODO(Ushasri): CQRS read side: event listing and availability served from Redis read model
+const { app } = buildApp({ redis });
 
-start(app, SERVICE, PORT);
+const server = start(app, SERVICE, PORT);
+
+server.on('close', () => redis.quit());
