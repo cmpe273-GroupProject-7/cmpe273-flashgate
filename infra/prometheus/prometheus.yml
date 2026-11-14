@@ -1,20 +1,71 @@
+# Scrapes every FlashGate service under `npm run up`. One job per service so `up{job="ingress"}` shows each
+# replica on its own; `instance` is the compose service name (ingress-1, ...) instead of host:port.
+# Every series also carries the `service` label that createApp() sets (contracts/metrics.md).
+# Adding a service? Add a job here and a compose entry; infra/test/wiring.test.js checks they match.
 global:
   scrape_interval: 5s
+  evaluation_interval: 5s
+
 scrape_configs:
-  - job_name: flashgate
-    metrics_path: /metrics
+  - job_name: prometheus
     static_configs:
-      - targets:
-          - ingress-1:3001
-          - ingress-2:3001
-          - ingress-3:3001
-          - admission:3002
-          - gateway:3003
-          - booking:3004
-          - inventory:3005
-          - saga:3006
-          - payment:3007
-          - notification:3008
-          - outbox-publisher:3009
-          - query:3010
-          - projector:3011
+      - targets: [localhost:9090]
+
+  - job_name: ingress
+    static_configs:
+      - targets: [ingress-1:3001, ingress-2:3001, ingress-3:3001]
+    relabel_configs: &instance-from-host
+      - source_labels: [__address__]
+        regex: '([^:]+):\d+'
+        target_label: instance
+        replacement: '$1'
+
+  - job_name: admission
+    static_configs:
+      - targets: [admission:3002]
+    relabel_configs: *instance-from-host
+
+  - job_name: gateway
+    static_configs:
+      - targets: [gateway:3003]
+    relabel_configs: *instance-from-host
+
+  - job_name: booking
+    static_configs:
+      - targets: [booking:3004]
+    relabel_configs: *instance-from-host
+
+  - job_name: inventory
+    static_configs:
+      - targets: [inventory:3005]
+    relabel_configs: *instance-from-host
+
+  - job_name: saga
+    static_configs:
+      - targets: [saga:3006]
+    relabel_configs: *instance-from-host
+
+  - job_name: payment
+    static_configs:
+      - targets: [payment:3007]
+    relabel_configs: *instance-from-host
+
+  - job_name: notification
+    static_configs:
+      - targets: [notification:3008]
+    relabel_configs: *instance-from-host
+
+  - job_name: outbox-publisher
+    static_configs:
+      - targets: [outbox-publisher:3009]
+    relabel_configs: *instance-from-host
+
+  - job_name: query
+    static_configs:
+      - targets: [query:3010]
+    relabel_configs: *instance-from-host
+
+  - job_name: projector
+    static_configs:
+      - targets: [projector:3011]
+    relabel_configs: *instance-from-host

@@ -49,6 +49,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
 
+  # Scrapes every app service (prometheus/prometheus.yml); admission reads it back for backpressure (T7).
   prometheus:
     image: prom/prometheus:v2.55.0
     ports: ["9090:9090"]
@@ -61,8 +62,10 @@ services:
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/flashgate-overview.json
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on: [prometheus]
 
   # --- app services (one image recipe, SERVICE build arg) ---
@@ -79,7 +82,7 @@ services:
   ingress-1:        { <<: *ingress }
   ingress-2:        { <<: *ingress }
   ingress-3:        { <<: *ingress }
-  admission:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: admission } },        ports: ["3002:3002"] }
+  admission:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: admission } },        ports: ["3002:3002"], environment: { <<: *service-env, PROMETHEUS_URL: "http://prometheus:9090" } }
   gateway:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: gateway } },          ports: ["3003:3003"], environment: { <<: *service-env, BOOKING_URL: "http://booking:3004" } }
   booking:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: booking } },          ports: ["3004:3004"] }
   inventory:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: inventory } },        ports: ["3005:3005"] }

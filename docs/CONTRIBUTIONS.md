@@ -3,7 +3,8 @@
 Fill this in weekly (2-3 lines each). It feeds the final report and the individual-contribution part of the Dec 7 evaluation.
 
 ## Thanzeel
-- 
+- **Week 0-1 (Oct 26-Nov 8):** monorepo scaffold, service stubs, contracts v1 drafts, compose and CI ([#1](https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/pull/1)); ingress with an atomic Lua sequencer + Sorted Set FIFO, status and SSE, 500 concurrent joins tested ([#2](https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/pull/2)); drove the contract freeze and closed both open questions (X1, [#4](https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/pull/4)); admission oldest-first batches with signed tokens and `signTestToken()` (T1 + T3, [#7](https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/pull/7)); NGINX proxy over 3 ingress replicas with FIFO verified across them (T2, [#9](https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/pull/9)); GitHub issues for every task (X3).
+- **Week 2 (Nov 9-15):** adaptive admission: token bucket, bounded in-flight leases with `POST /admission/release`, rate driven by a feedback input (T4, [#50](https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/pull/50)). Prometheus job per service with per-replica ingress targets, admission wired to Prometheus for T7, and a provisioned Grafana **FlashGate overview** dashboard (queue depth vs admit rate, in-flight, service health, backpressure inputs), with config tests that keep compose, Prometheus, the dashboard and `contracts/metrics.md` in sync (T5, PR_T5).
 
 ## Juilee
 - **Week 1 (Nov 2-8):** inventory hold/confirm/release with `FOR UPDATE SKIP LOCKED`, all-or-nothing and idempotent, plus the M1 test: 1000 parallel holds through 4 replicas on 500 tickets -> exactly 500 succeed. Also the shared Postgres pool + `withTransaction` in `common` (X4) and a Postgres service in CI ([#44](https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/pull/44)).

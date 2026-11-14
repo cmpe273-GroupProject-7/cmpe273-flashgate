@@ -1,0 +1,11 @@
+# Loads every JSON file in infra/grafana/dashboards into the "FlashGate" folder on startup.
+# Edits made in the UI are allowed but are lost on restart: export the JSON and commit it instead.
+apiVersion: 1
+providers:
+  - name: flashgate
+    folder: FlashGate
+    type: file
+    allowUiUpdates: true
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/grafana/dashboards
