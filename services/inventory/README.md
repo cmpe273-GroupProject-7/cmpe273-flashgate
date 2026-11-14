@@ -26,6 +26,20 @@ under-sell for an instant, never over-sell; clients retry.
 `expiresAt` is `now() + ttlSeconds` (DB clock). Confirm refuses a `HELD` hold past `expiresAt` (`409 hold_expired`)
 but accepts `PAYMENT_PENDING` at any time: once payment has started the saga owns the outcome (`contracts/events/README.md`).
 
+## Expiry worker and `inventory-released` (J4)
+Every release writes one `inventory-released` outbox row in the same transaction that frees the seats: the saga's
+`PAYMENT_FAILED` / `PAYMENT_TIMEOUT`, a `CANCELLED`, or the worker's `EXPIRED`. The payload is the inner payload only
+(`{ holdId, eventId, ticketIds, reason, userId }`; the outbox publisher builds the envelope). A repeated release finds
+the hold already `RELEASED`/`EXPIRED` and writes nothing, so there is exactly one event per hold.
+
+The worker runs inside every inventory instance. Every `EXPIRY_INTERVAL_MS` it takes up to `EXPIRY_BATCH_SIZE`
+`HELD` holds past `expires_at` (oldest first, `FOR UPDATE SKIP LOCKED`), marks them `EXPIRED`, returns their seats and
+writes the events, and keeps going while batches come back full. `SKIP LOCKED` lets several replicas share the work
+and skips a hold that a confirm, release or `/pay` is busy with; if it is still `HELD` afterwards, the next run gets
+it. `PAYMENT_PENDING` holds are never expired here: the saga releases them on `payment-failed` or its own timeout.
+Admission's lease (`POST /admission/release`) is not released yet; that needs the queue token, which inventory does
+not store, so it waits for integration (leases also expire on their own after `ADMIT_LEASE_SECONDS`).
+
 ## API (internal: booking and saga call it; not routed through the gateway)
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
@@ -39,7 +53,8 @@ hold's single `bookings` row (`CONFIRMED`, `payment_id`) in the same transaction
 to its response; a repeat confirm can fill in a missing `paymentId` but never replaces one. Release returns
 `{ holdId, eventId, status, reason, ticketIds }`, where `ticketIds` are the seats this call put back (the
 `inventory-released` payload); releasing again returns `ticketIds: []`. `ttlSeconds` defaults to `HOLD_TTL_SECONDS`;
-`idempotencyKey` (stored in `holds.idempotency_key`) defaults to `holdId`. Booking should pass the client's `Idempotency-Key`.
+`idempotencyKey` (stored in `holds.idempotency_key`) defaults to `holdId`. Booking relies on that default: it derives
+`holdId` from the user and the client's `Idempotency-Key`, so a retried reserve always asks for the same hold.
 
 ```bash
 H=$(node -e "console.log(crypto.randomUUID())")
@@ -50,11 +65,13 @@ curl -s -XPOST localhost:3005/inventory/holds/$H/confirm
 
 ## Metrics
 `db_query_duration_seconds`, `db_query_errors_total`, `db_inflight_queries` (`contracts/metrics.md`, via
-`createDbMetrics`) with `operation` = `hold`, `get_hold`, `confirm`, `release`. Business outcomes (`sold_out`,
+`createDbMetrics`) with `operation` = `hold`, `get_hold`, `confirm`, `release`, `expire_batch`. Business outcomes (`sold_out`,
 `hold_not_found`, ...) are **not** DB errors, so a sell-out does not look like DB distress to admission's backpressure.
-`inventory_hold_requests_total{outcome}` counts `held`, `replayed`, `sold_out`, `bad_request`, ...
+`inventory_hold_requests_total{outcome}` counts `held`, `replayed`, `sold_out`, `bad_request`, ...;
+`inventory_holds_expired_total` counts holds the worker expired.
 
-Env: `PORT` (3005), `DATABASE_URL`, `PG_POOL_MAX` (10), `PG_CONNECT_TIMEOUT_MS` (5000), `HOLD_TTL_SECONDS` (300).
+Env: `PORT` (3005), `DATABASE_URL`, `PG_POOL_MAX` (10), `PG_CONNECT_TIMEOUT_MS` (5000), `HOLD_TTL_SECONDS` (300),
+`EXPIRY_INTERVAL_MS` (1000), `EXPIRY_BATCH_SIZE` (100).
 
 ## Run / test
 ```bash
@@ -66,16 +83,18 @@ npm test -w @flashgate/inventory           # needs Postgres; tests load the sche
 500 seats -> exactly 500 succeed, 500 `sold_out`, no seat twice. It also covers mixed quantities (no partial holds)
 and confirm racing release on the same hold. Removing `FOR UPDATE SKIP LOCKED` makes all three fail (1000 "successes").
 
+`test/expiry.test.js` (J4): one `inventory-released` row per release with the saga's reason; only expired `HELD`
+holds are touched; 4 replicas expiring 200 abandoned holds at once -> each expires once, one event each, all seats
+back; the worker racing a saga release -> one winner and one event per hold; the running worker plus its metrics.
+Without the worker's row lock the 200 holds "expire" 580 times. The worker is global, so this package runs its test
+files one at a time (`--test-concurrency=1`).
+
 ## Open items
-- **J4:** expiry worker (`HELD` past `expires_at` -> `EXPIRED`, seats back) and an `inventory-released` outbox row
-  on every release. Per Sukruti's X2 contract review, `outbox.payload` holds only the inner payload (the publisher
-  builds the envelope) and the payload may carry `userId`.
-- `PAYMENT_TIMEOUT` and confirm's `{ paymentId }` follow the X2 contract review (`sukruti/x2-contract-review`), which
-  updates `booking.yaml` and `inventory-released.json` to match.
+- Release admission's lease (`POST /admission/release`) when a hold ends; needs the queue token (integration, with Thanzeel).
 
 ## Status
 - [x] Skeleton running
 - [x] Core logic: hold / confirm / release with `FOR UPDATE SKIP LOCKED` (J1)
 - [x] Tests: 1000 holds on 500 seats -> exactly 500, all-or-nothing, replay, confirm/release race, bookings row, metrics
-- [ ] Hold expiry worker + `inventory-released` outbox row (J4)
+- [x] Hold expiry worker + `inventory-released` outbox row on every release (J4)
 - [ ] Metrics & dashboard panel

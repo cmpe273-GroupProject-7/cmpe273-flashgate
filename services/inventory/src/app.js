@@ -1,17 +1,26 @@
 import { createApp, createDbMetrics, log } from '@flashgate/common';
 import { InventoryStore, InventoryError } from './store.js';
+import { HoldExpirer } from './expirer.js';
 
 const SERVICE = 'inventory';
 
 /**
- * Build the inventory HTTP app. Internal API for booking and saga (contracts/openapi/booking.yaml, bottom);
- * not exposed through the gateway. Separate from index.js so tests can inject a pg pool.
- * @param {{ pool: import('pg').Pool, holdTtlSeconds?: number }} deps
+ * Build the inventory HTTP app and its hold expiry worker (not started; index.js starts it). Internal API for
+ * booking and saga (contracts/openapi/booking.yaml, bottom); not exposed through the gateway.
+ * Separate from index.js so tests can inject a pg pool.
+ * @param {{ pool: import('pg').Pool, holdTtlSeconds?: number, expiryIntervalMs?: number, expiryBatchSize?: number }} deps
  */
-export function buildApp({ pool, holdTtlSeconds = 300 }) {
+export function buildApp({ pool, holdTtlSeconds = 300, expiryIntervalMs, expiryBatchSize }) {
   const { app, registry, client } = createApp(SERVICE);
   const db = createDbMetrics(registry);
   const store = new InventoryStore(pool, { holdTtlSeconds, track: db.track });
+
+  const expired = new client.Counter({
+    name: 'inventory_holds_expired_total',
+    help: 'Holds the expiry worker released because nobody paid in time',
+    registers: [registry],
+  });
+  const expirer = new HoldExpirer(store, { intervalMs: expiryIntervalMs, batchSize: expiryBatchSize, onExpired: (n) => expired.inc(n) });
 
   const holdRequests = new client.Counter({
     name: 'inventory_hold_requests_total',
@@ -59,5 +68,5 @@ export function buildApp({ pool, holdTtlSeconds = 300 }) {
     res.json(body);
   }));
 
-  return { app, store };
+  return { app, store, expirer };
 }

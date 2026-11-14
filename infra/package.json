@@ -1,0 +1,13 @@
+{
+  "name": "@flashgate/infra",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Compose, Prometheus and Grafana config checks (T5)",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "yaml": "^2.6.0"
+  }
+}

@@ -105,3 +105,4 @@ export { signAdmissionToken, verifyAdmissionToken, signTestToken, TokenError, IS
 export { createPool, withTransaction, DEFAULT_DATABASE_URL } from './db.js';
 export { createKafka, createProducer, createConsumer, validateEnvelope, parseEnvelope, EnvelopeError } from './kafka.js';
 export { startWithCleanup } from './shutdown.js';
+export { startIdempotentConsumer, backoffMs } from './consumer.js';
