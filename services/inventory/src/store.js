@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { withTransaction } from '@flashgate/common';
 
 /**
@@ -12,6 +13,10 @@ import { withTransaction } from '@flashgate/common';
  * confirm/release lock the holds row first (SELECT ... FOR UPDATE), so calls on one hold run one at a time
  * and a repeated call is a no-op. Ticket status: AVAILABLE -> HELD -> SOLD, or HELD -> AVAILABLE on release.
  * Confirm also writes the hold's one `bookings` row (with the saga's paymentId) in the same transaction.
+ *
+ * Every release (saga, cancel, or the expiry worker's EXPIRED) writes one `inventory-released` outbox row in the same
+ * transaction that frees the seats; the hold row lock plus the terminal RELEASED/EXPIRED status make it exactly one.
+ * The worker picks expired HELD holds with FOR UPDATE SKIP LOCKED, so several inventory replicas can run it at once.
  */
 
 const ID_RE = /^[A-Za-z0-9_.@-]{1,64}$/;
@@ -50,6 +55,25 @@ function toView(row, ticketIds = row.ticket_ids) {
     ticketIds: ticketIds.map(String),
     expiresAt: row.expires_at.toISOString(),
   };
+}
+
+/**
+ * Free a locked HELD/PAYMENT_PENDING hold's seats, end the hold and write `inventory-released` (inner payload only,
+ * contracts/events/README.md). Returns the payload plus the new status.
+ */
+async function releaseLocked(tx, hold, reason) {
+  const { rows } = await tx.query(
+    `UPDATE tickets SET status = 'AVAILABLE', hold_id = NULL WHERE hold_id = $1 AND status = 'HELD' RETURNING id`,
+    [hold.id],
+  );
+  const status = reason === 'EXPIRED' ? 'EXPIRED' : 'RELEASED';
+  await tx.query('UPDATE holds SET status = $2 WHERE id = $1', [hold.id, status]);
+  const ticketIds = rows.map((r) => String(r.id)).sort(byNumber);
+  await tx.query(
+    `INSERT INTO outbox (event_id, topic, key, payload) VALUES ($1, 'inventory-released', $2, $3)`,
+    [randomUUID(), hold.id, { holdId: hold.id, eventId: hold.event_id, ticketIds, reason, userId: hold.user_id }],
+  );
+  return { holdId: hold.id, eventId: hold.event_id, status, reason, ticketIds };
 }
 
 async function lockHold(tx, holdId) {
@@ -206,13 +230,28 @@ export class InventoryStore {
       if (hold.status === 'RELEASED' || hold.status === 'EXPIRED') {
         return { holdId, eventId: hold.event_id, status: hold.status, reason, ticketIds: [], replayed: true };
       }
-      const { rows } = await tx.query(
-        `UPDATE tickets SET status = 'AVAILABLE', hold_id = NULL WHERE hold_id = $1 AND status = 'HELD' RETURNING id`,
-        [holdId],
+      return releaseLocked(tx, hold, reason);
+    });
+  }
+
+  /**
+   * Expiry worker step (J4): expire up to `limit` HELD holds past `expires_at`, oldest first, in one transaction.
+   * PAYMENT_PENDING holds are never picked (the saga owns them). Holds another replica, or a confirm/release/pay,
+   * has locked are skipped and picked up by a later run if they are still HELD. Returns the released payloads.
+   */
+  async expireBatch(limit = 100) {
+    return this.#run('expire_batch', async (tx) => {
+      const { rows: holds } = await tx.query(
+        `SELECT id, event_id, user_id FROM holds
+         WHERE status = 'HELD' AND expires_at <= now()
+         ORDER BY expires_at
+         LIMIT $1
+         FOR UPDATE SKIP LOCKED`,
+        [limit],
       );
-      const status = reason === 'EXPIRED' ? 'EXPIRED' : 'RELEASED';
-      await tx.query('UPDATE holds SET status = $2 WHERE id = $1', [holdId, status]);
-      return { holdId, eventId: hold.event_id, status, reason, ticketIds: rows.map((r) => String(r.id)).sort(byNumber) };
+      const released = [];
+      for (const hold of holds) released.push(await releaseLocked(tx, hold, 'EXPIRED'));
+      return released;
     });
   }
 }

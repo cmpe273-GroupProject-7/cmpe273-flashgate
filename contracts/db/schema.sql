@@ -68,6 +68,19 @@ CREATE TABLE IF NOT EXISTS processed_events (
   PRIMARY KEY (consumer, event_id)
 );
 
+-- Delivery attempts per consumer and message (owner: Sukruti). Counted before each try, outside the handler's
+-- transaction, so the retry limit holds even if a message crashes the process: after the limit it goes to the
+-- DLQ (dlq_at set) instead of looping forever. The row is deleted when the message is handled.
+CREATE TABLE IF NOT EXISTS consumer_attempts (
+  consumer   TEXT NOT NULL,
+  event_id   UUID NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  dlq_at     TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (consumer, event_id)
+);
+
 -- Saga's record of each booking it is orchestrating (owner: Sukruti). Filled from booking-created,
 -- so later steps (payment result, timeout) have the user, seats and amount without asking anyone.
 CREATE TABLE IF NOT EXISTS saga_state (

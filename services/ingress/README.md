@@ -31,4 +31,4 @@ npm test -w @flashgate/ingress         # needs Redis (REDIS_URL or TEST_REDIS_UR
 - [x] Atomic sequencer + Sorted Set FIFO, status, SSE
 - [x] Tests: 500 concurrent joins over 5 simulated nodes, idempotent join, HTTP, SSE
 - [x] 3 replicas behind the NGINX proxy, FIFO verified with `npm run check:fifo` (T2)
-- [ ] Grafana panel
+- [x] Grafana panels: queue depth, joins/s, replica up (FlashGate overview, T5)
