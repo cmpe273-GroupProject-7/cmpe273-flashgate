@@ -59,4 +59,4 @@ npm test -w @flashgate/admission   # needs Redis; tests skip if unreachable
 - [x] Token bucket + bounded in-flight, rate driven by a feedback input (T4)
 - [x] Tests: burst cap, feedback -> rate, in-flight cap across 5 concurrent admitters, lease expiry and release
 - [ ] Backpressure from booking/inventory metrics (T7)
-- [ ] Metrics & dashboard panel
+- [x] Metrics & dashboard panels: admit rate, admitted/s, in-flight (FlashGate overview, T5)

@@ -47,3 +47,4 @@ Every service exposes `/healthz` and `/metrics`.
 
 Under `npm run up`, clients use only the proxy: `/queue/*` -> ingress replicas, `/bookings` -> gateway, `/events` -> query.
 `npm run check:fifo` proves FIFO across the ingress replicas through the proxy (see `infra/nginx/README.md`).
+Grafana at http://localhost:3000 opens on the **FlashGate overview** dashboard; Prometheus scrapes every service (see `infra/README.md`).
