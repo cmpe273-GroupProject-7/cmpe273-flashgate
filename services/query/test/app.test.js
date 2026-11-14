@@ -1,0 +1,121 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { Redis } from 'ioredis';
+import { buildApp } from '../src/app.js';
+
+const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+const eventId = `query-test-${randomUUID()}`;
+const availabilityKey = `{evt:${eventId}}:avail`;
+
+let redis;
+let server;
+let base;
+
+before(async () => {
+  redis = new Redis(REDIS_URL, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    connectTimeout: 2000,
+    retryStrategy: () => null
+  });
+
+  try {
+    await redis.connect();
+    await redis.ping();
+  } catch {
+    redis.disconnect();
+    redis = null;
+    return;
+  }
+
+  const { app } = buildApp({ redis });
+  server = app.listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  if (redis) await redis.del(availabilityKey);
+  if (server) {
+    await new Promise((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve())
+    );
+  }
+  if (redis) await redis.quit();
+});
+
+function requireRedis(t) {
+  if (!redis) {
+    t.skip(`Redis unavailable at ${REDIS_URL}`);
+    return false;
+  }
+  return true;
+}
+
+test('GET /events returns a valid events response', async (t) => {
+  if (!requireRedis(t)) return;
+
+  const response = await fetch(`${base}/events`);
+  assert.equal(response.status, 200);
+
+  const body = await response.json();
+  assert.ok(Array.isArray(body.events));
+});
+
+test('GET /events/:eventId/availability returns ticket counts', async (t) => {
+  if (!requireRedis(t)) return;
+
+  await redis.hset(availabilityKey, {
+    available: '100',
+    held: '10',
+    sold: '25'
+  });
+
+  const response = await fetch(`${base}/events/${eventId}/availability`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    eventId,
+    available: 100,
+    held: 10,
+    sold: 25
+  });
+});
+
+test('GET availability returns 404 for missing event data', async (t) => {
+  if (!requireRedis(t)) return;
+
+  await redis.del(availabilityKey);
+
+  const response = await fetch(`${base}/events/${eventId}/availability`);
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), {
+    error: 'Event availability not found'
+  });
+});
+
+test('GET availability rejects invalid event IDs', async (t) => {
+  if (!requireRedis(t)) return;
+
+  const response = await fetch(`${base}/events/invalid%20id/availability`);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), {
+    error: 'Invalid event ID'
+  });
+});
+
+test('GET availability rejects invalid Redis counts', async (t) => {
+  if (!requireRedis(t)) return;
+
+  await redis.hset(availabilityKey, {
+    available: '-5',
+    held: '10',
+    sold: '25'
+  });
+
+  const response = await fetch(`${base}/events/${eventId}/availability`);
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), {
+    error: 'Invalid availability data'
+  });
+});
