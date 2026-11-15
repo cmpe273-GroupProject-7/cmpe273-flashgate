@@ -67,7 +67,7 @@ Four parallel lanes, no cross-person dependencies except X1 and X4.
 | J5 | Export DB latency / error / in-flight metrics from booking + inventory (the names agreed in X1) | Juilee | J1, X1 |
 | S4 | `notification` consumer (log/mock email) for payment and booking events | Sukruti | S2 |
 | S5 | `saga` orchestrator: on `payment-requested` call payment; on `payment-succeeded` confirm hold + emit `booking-confirmed`; on `payment-failed` or timeout release hold | Sukruti | S2, S3. Inventory API stub OK until J1 lands |
-| U4 | `projector`: consume events → `avail:<eid>`, `events:list` | Ushasri | S2. Event payloads per contract, stub OK |
+| U4 | `projector`: consume events → `{evt:<eid>}:avail`, `events:list` (dedup via `{evt:<eid>}:projector:processed`) | Ushasri | S2. Event payloads per contract, stub OK |
 | U5 | Checkout page (reserve → pay → status) and result page against `booking.yaml` (mock server OK) | Ushasri | U1 |
 | U6 | CI: add Postgres + Kafka services so J and S tests run in CI | Ushasri | J1, S1 started |
 
