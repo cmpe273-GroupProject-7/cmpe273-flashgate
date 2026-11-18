@@ -44,12 +44,17 @@ Env: `PORT` (3003), `REDIS_URL`, `ADMISSION_SECRET` (required, same as admission
 ```bash
 npm run infra:up
 ADMISSION_SECRET=dev-only-change-me npm run dev -w @flashgate/gateway
-npm test -w @flashgate/gateway   # needs Redis (skips if unreachable); booking is a stub until J3
+npm test -w @flashgate/gateway   # needs Redis (skips if unreachable); booking is a stub here
 ```
+
+**Integration (I1):** `npm run check:booking` runs the real chain under `npm run up`: a user joins through the
+proxy, admission admits them, and the token admission signed reserves a seat through the gateway, booking and
+inventory. It also checks the same-key retry, a second reservation (`409`), another user (`403`) and a tampered
+token (`401`). `PAY=1` also starts payment.
 
 ## Status
 - [x] Skeleton running
 - [x] Core logic: signature, expiry, user/event binding, single use, proxy to booking (J2)
 - [x] Tests: every contract error code, same-key retry, 50-way race on one token, upstream down/slow, metrics
-- [ ] Integration with real admission tokens + booking (I1, Week 3)
+- [x] Integration with real admission tokens + booking, checked in compose (I1)
 - [ ] Metrics & dashboard panel
