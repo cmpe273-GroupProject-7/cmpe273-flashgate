@@ -66,4 +66,4 @@ the real gateway. Random hold ids or dropping `ON CONFLICT DO NOTHING` make the 
 - [x] Core logic: reserve with `Idempotency-Key` + `booking-created`, pay + `payment-requested`, status (J3)
 - [x] Tests
 - [x] DB metrics exported (booking half of J5)
-- [ ] Metrics & dashboard panel
+- [x] Metrics & dashboard panel: DB p95, errors/s and in-flight on the FlashGate overview dashboard (T5)

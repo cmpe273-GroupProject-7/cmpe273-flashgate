@@ -97,4 +97,4 @@ files one at a time (`--test-concurrency=1`).
 - [x] Core logic: hold / confirm / release with `FOR UPDATE SKIP LOCKED` (J1)
 - [x] Tests: 1000 holds on 500 seats -> exactly 500, all-or-nothing, replay, confirm/release race, bookings row, metrics
 - [x] Hold expiry worker + `inventory-released` outbox row on every release (J4)
-- [ ] Metrics & dashboard panel
+- [x] Metrics & dashboard panel: DB p95, errors/s and in-flight on the FlashGate overview dashboard (T5)
