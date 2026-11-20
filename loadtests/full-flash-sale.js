@@ -29,6 +29,10 @@ export const options = {
       maxDuration: `${TIMEOUT_SECONDS + CONFIRM_TIMEOUT_SECONDS + 60}s`,
     },
   },
+  thresholds: {
+    flash_failed: ['count==0'],
+    flash_confirmed: [`count>=${VUS}`],
+  },
 };
 
 export default function () {
