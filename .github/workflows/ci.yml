@@ -22,9 +22,27 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U flashgate" --health-interval 5s --health-timeout 3s --health-retries 10
+      kafka:
+        image: apache/kafka:3.8.0
+        ports: ["29092:29092"]
+        env:
+          KAFKA_NODE_ID: "1"
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
     env:
       REDIS_URL: redis://localhost:6379
       DATABASE_URL: postgres://flashgate:flashgate@localhost:5432/flashgate
+      KAFKA_BROKERS: localhost:29092
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,4 +50,27 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm install
-      - run: npm test
+
+      - name: Initialize PostgreSQL schema
+        run: |
+          docker exec -i "${{ job.services.postgres.id }}" \
+            psql -v ON_ERROR_STOP=1 -U flashgate -d flashgate \
+            < contracts/db/schema.sql
+
+      - name: Wait for Kafka
+        run: |
+          for attempt in {1..30}; do
+            if docker exec "${{ job.services.kafka.id }}" \
+              /opt/kafka/bin/kafka-topics.sh \
+              --bootstrap-server localhost:9092 --list; then
+              echo "Kafka is ready"
+              exit 0
+            fi
+            echo "Waiting for Kafka (attempt $attempt/30)"
+            sleep 3
+          done
+          echo "Kafka did not become ready"
+          exit 1
+
+      - name: Run all tests
+        run: npm test
