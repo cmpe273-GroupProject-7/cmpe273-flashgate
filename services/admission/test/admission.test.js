@@ -146,3 +146,36 @@ test('controller discovers events from their queue keys', async (t) => {
     assert.ok(found.includes(eventId));
   } finally { await cleanup(redis, eventId); }
 });
+
+test('admission-order log records actual FIFO order across concurrent admitters', async (t) => {
+  if (skipIfNoRedis(t)) return;
+  const eventId = uniqueEvent();
+  const nodes = Array.from({ length: 3 }, () => new Redis(REDIS_URL));
+
+  try {
+    await fill(eventId, 30);
+    const admitters = nodes.map((r) => new Admitter(r, { secret }));
+
+    while (await redis.zcard(keys.queue(eventId))) {
+      await Promise.all(admitters.map((a) => a.admit(eventId, 5)));
+    }
+
+    const order = await redis.lrange(keys.admissionOrder(eventId), 0, -1);
+    const tokens = await redis.hmget(keys.admitted(eventId), ...order);
+
+    const seqs = tokens.map((token) =>
+      verifyAdmissionToken(token, { secret }).seq
+    );
+
+    assert.equal(order.length, 30);
+    assert.equal(new Set(order).size, 30);
+    assert.deepEqual(seqs, Array.from({ length: 30 }, (_, i) => i + 1));
+
+    // No additional log entries should appear when the queue is empty.
+    await admitters[0].admit(eventId, 5);
+    assert.equal(await redis.llen(keys.admissionOrder(eventId)), 30);
+  } finally {
+    await Promise.all(nodes.map((r) => r.quit()));
+    await cleanup(redis, eventId);
+  }
+});
