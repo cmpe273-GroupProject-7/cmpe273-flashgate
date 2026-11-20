@@ -19,6 +19,7 @@
     "infra:down": "docker compose -f infra/docker-compose.yml down",
     "up": "docker compose -f infra/docker-compose.yml up --build",
     "down": "docker compose -f infra/docker-compose.yml down -v",
-    "check:fifo": "node infra/scripts/check-fifo.mjs"
+    "check:fifo": "node infra/scripts/check-fifo.mjs",
+    "check:booking": "node infra/scripts/check-booking.mjs"
   }
 }
