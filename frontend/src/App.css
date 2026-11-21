@@ -254,3 +254,92 @@ button:hover:not(:disabled) {
     grid-template-columns: 1fr;
   }
 }
+
+/* U5: Checkout and booking result pages */
+.checkout-section,
+.booking-result {
+  width: 100%;
+  max-width: 680px;
+  margin: 80px auto;
+  padding: 36px;
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
+}
+
+.checkout-section h2,
+.booking-result h2 {
+  margin: 14px 0 22px;
+  color: #0f172a;
+  font-size: 32px;
+}
+
+.checkout-section > p,
+.booking-result > p {
+  color: #64748b;
+  line-height: 1.7;
+}
+
+.checkout-section select {
+  width: 100%;
+  padding: 13px 16px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: white;
+  color: #0f172a;
+  font: inherit;
+}
+
+.checkout-section select:focus-visible {
+  outline: 3px solid #93c5fd;
+  outline-offset: 3px;
+}
+
+.checkout-details {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  margin-top: 28px;
+  padding: 24px;
+  border: 1px solid #bfdbfe;
+  border-radius: 14px;
+  background: #eff6ff;
+}
+
+.checkout-details p {
+  margin: 0;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+
+.checkout-details label {
+  margin-top: 12px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.checkout-details button {
+  margin-top: 8px;
+}
+
+.booking-result {
+  text-align: center;
+}
+
+.booking-result strong {
+  color: #1d4ed8;
+}
+
+@media (max-width: 600px) {
+  .checkout-section,
+  .booking-result {
+    margin: 40px auto;
+    padding: 22px;
+  }
+
+  .checkout-details {
+    padding: 18px;
+  }
+}

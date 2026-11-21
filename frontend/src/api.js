@@ -38,3 +38,33 @@ export function streamQueueStatus(queueToken) {
     `/queue/stream?token=${encodeURIComponent(queueToken)}`
   )
 }
+
+// Reserve tickets through the Gateway using the admission token.
+export function reserveTickets(admissionToken, eventId, userId, quantity, idempotencyKey) {
+  return request('/bookings/reserve', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${admissionToken}`,
+      'Idempotency-Key': idempotencyKey,
+    },
+    body: JSON.stringify({ eventId, userId, quantity }),
+  })
+}
+
+// Start asynchronous payment for an existing hold.
+export function payForBooking(holdId, paymentMethod, idempotencyKey) {
+  return request(`/bookings/${encodeURIComponent(holdId)}/pay`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': idempotencyKey,
+    },
+    body: JSON.stringify({ paymentMethod }),
+  })
+}
+
+// Check the current booking status.
+export function getBookingStatus(holdId) {
+  return request(`/bookings/${encodeURIComponent(holdId)}`)
+}
