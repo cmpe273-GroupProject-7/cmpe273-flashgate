@@ -93,7 +93,35 @@ Before running it:
 5. Run U7 post-load verification.
 6. Capture Grafana screenshots.
 
-## 7. Current Conclusion
+## 7. Final Load-Test Results — Pending
+
+The following measurements will be recorded after the
+complete purchase workflow is operational.
+
+| Metric | Result |
+| --- | --- |
+| Test date | TBD |
+| Event ID | TBD |
+| Virtual users | TBD |
+| Completed iterations | TBD |
+| Confirmed purchases | TBD |
+| Application failures | TBD |
+| HTTP failure rate | TBD |
+| Successful purchases per second | TBD |
+| Reservation latency p95 | TBD |
+| Payment submission latency p95 | TBD |
+| Queue depth peak | TBD |
+| Configured admission rate | TBD |
+| Actual admission throughput | TBD |
+| Booking DB latency p95 | TBD |
+| Inventory oversell verification | TBD |
+| FIFO admission verification | TBD |
+| Grafana screenshots | Pending |
+
+These fields must be populated from actual k6,
+Prometheus, Grafana, and U7 verification results.
+
+## 8. Current Conclusion
 
 The queue, admission, reservation, payment submission,
 and outbox publishing stages have been tested successfully.
