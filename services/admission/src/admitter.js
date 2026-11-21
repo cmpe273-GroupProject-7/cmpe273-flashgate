@@ -14,7 +14,7 @@ import { signAdmissionToken } from '@flashgate/common';
  * admit anyone twice: the loser's ZREM returns 0 and its token is thrown away.
  */
 
-// KEYS: queue, admitted, owners, leases, inflight.
+// KEYS: queue, admitted, owners, leases, inflight, admission-order.
 // ARGV: nowMs, leaseMs, maxInflight (-1 = unbounded), then (queueToken, admissionToken) pairs; '' = drop.
 // Expired leases are cleared first, then users are admitted in the order given until the in-flight cap is
 // reached; the rest stay in :queue untouched (their pre-signed tokens are thrown away). Because the cap is
@@ -30,6 +30,7 @@ for i = 4, #ARGV, 2 do
   if redis.call('ZREM', KEYS[1], ARGV[i]) == 1 then
     if not isDrop then
       redis.call('HSET', KEYS[2], ARGV[i], ARGV[i + 1])
+      redis.call('RPUSH', KEYS[6], ARGV[i])
       redis.call('ZADD', KEYS[4], now + leaseMs, ARGV[i])
       inflight = inflight + 1
       admitted = admitted + 1
@@ -57,6 +58,7 @@ export const keys = {
   queue: (e) => `${tag(e)}:queue`,
   owners: (e) => `${tag(e)}:owners`,
   admitted: (e) => `${tag(e)}:admitted`,
+  admissionOrder: (e) => `${tag(e)}:admission-order`,
   admitRate: (e) => `${tag(e)}:admit_rate`,
   inflight: (e) => `${tag(e)}:inflight`,
   leases: (e) => `${tag(e)}:leases`,
@@ -79,7 +81,7 @@ export class Admitter {
     this.maxInflight = maxInflight;
     this.leaseMs = leaseSeconds * 1000;
     this.now = now;
-    this.redis.defineCommand('admitBatch', { numberOfKeys: 5, lua: ADMIT_LUA });
+    this.redis.defineCommand('admitBatch', { numberOfKeys: 6, lua: ADMIT_LUA });
     this.redis.defineCommand('releaseLease', { numberOfKeys: 2, lua: RELEASE_LUA });
   }
 
@@ -87,6 +89,7 @@ export class Admitter {
     const cap = Number.isFinite(this.maxInflight) ? Math.max(0, Math.floor(this.maxInflight)) : -1;
     return this.redis.admitBatch(
       keys.queue(eventId), keys.admitted(eventId), keys.owners(eventId), keys.leases(eventId), keys.inflight(eventId),
+      keys.admissionOrder(eventId),
       this.now(), this.leaseMs, cap, ...args,
     );
   }

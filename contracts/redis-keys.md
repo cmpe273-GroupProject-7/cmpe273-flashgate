@@ -9,6 +9,7 @@ Cluster-safe: keys for one event share the hash tag `{evt:<eventId>}` so Lua scr
 | `{evt:<eid>}:user:<uid>` | string, TTL 6h | ingress | user's queue token (one place in line per user; makes join idempotent) |
 | `{evt:<eid>}:owners` | hash | ingress (write), admission (read + delete) | queue token -> userId, written at join; admission needs it for the token's `sub` and removes the entry when it admits (added after v1, additive) |
 | `{evt:<eid>}:admitted` | hash | admission | **queue token -> admission token (JWT)**. Admission removes the token from `:queue` and writes it here in one step; ingress reads it to report `ADMITTED` |
+| `{evt:<eid>}:admission-order` | list | admission | Queue tokens appended in actual successful admission order, atomically with moving users from the queue to admitted; used for post-load-test FIFO verification |
 | `{evt:<eid>}:admit_rate` | string (number) | admission | current admission rate in users/second; ingress uses it for `estimatedWaitSeconds` (falls back to `DEFAULT_ADMIT_RATE`) |
 | `{evt:<eid>}:inflight` | string (int) | admission | current bounded in-flight count (mirror of `ZCARD :leases` after expiry) |
 | `{evt:<eid>}:leases` | sorted set | admission | member = queue token of an admitted user, score = lease expiry (ms). Counts toward the in-flight cap until it expires or is released via `POST /admission/release` (added in T4, additive) |
