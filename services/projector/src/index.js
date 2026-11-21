@@ -1,10 +1,68 @@
-import { createApp, start, env } from '@flashgate/common';
+import { Redis } from 'ioredis';
+import {
+  createApp,
+  createPool,
+  env,
+  log,
+  startIdempotentConsumer,
+  startWithCleanup,
+} from '@flashgate/common';
+import { applyBookingEvent } from './projector.js';
+import { initializeReadModel } from './bootstrap.js';
 
 const SERVICE = 'projector';
 const PORT = Number(env('PORT', '3011'));
 
-const { app } = createApp(SERVICE);
+const TOPICS = [
+  'booking-created',
+  'booking-confirmed',
+  'inventory-released',
+];
 
-// TODO(Ushasri): Kafka consumer that projects booking/inventory events into the Redis read model
+async function main() {
+  const redis = new Redis(env('REDIS_URL', 'redis://localhost:6379'));
+  const pool = createPool();
+  const { app, registry } = createApp(SERVICE);
 
-start(app, SERVICE, PORT);
+  let consumer;
+
+  try {
+    await redis.ping();
+    await pool.query('SELECT 1');
+
+    const eventCount = await initializeReadModel(pool, redis);
+    log(SERVICE, 'info', 'read model initialized', { eventCount });
+
+    consumer = await startIdempotentConsumer({
+      groupId: SERVICE,
+      topics: TOPICS,
+      pool,
+      registry,
+      dedupe: false,
+      handler: async ({ event }) => {
+        const result = await applyBookingEvent(redis, event);
+        log(SERVICE, 'info', 'event processed', {
+          type: event.type,
+          eventId: event.eventId,
+          result,
+        });
+      },
+    });
+
+    startWithCleanup(app, SERVICE, PORT, async () => {
+      await consumer.stop();
+      await redis.quit();
+      await pool.end();
+    });
+  } catch (error) {
+    log(SERVICE, 'error', 'startup failed', {
+      message: error.message,
+    });
+    if (consumer) await consumer.stop();
+    redis.disconnect();
+    await pool.end();
+    process.exitCode = 1;
+  }
+}
+
+main();
