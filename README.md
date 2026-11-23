@@ -45,7 +45,7 @@ npm run up               # or: build and run everything in Docker
 
 Every service exposes `/healthz` and `/metrics`.
 
-Under `npm run up`, clients use only the proxy: `/queue/*` -> ingress replicas, `/bookings` -> gateway, `/events` -> query.
+Under `npm run up`, clients use only the proxy: open **http://localhost:8080** for the UI; `/queue/*` -> ingress replicas, `/bookings` -> gateway, `/events` -> query, everything else -> the built React app.
 `npm run check:fifo` proves FIFO across the ingress replicas through the proxy (see `infra/nginx/README.md`).
 `npm run check:booking` proves a real admission token gets a user from the waiting room into booking (I1, see `services/gateway/README.md`).
 If host port 8080 is taken, publish the proxy elsewhere and set `PROXY_URL` (e.g. `PROXY_URL=http://localhost:8088`) for either check.
