@@ -61,7 +61,7 @@ export function scoreFor(value, { ok, bad }) {
 /**
  * Backpressure from real metrics (T7). Every `pollMs` it runs the four PromQL queries above in parallel,
  * scores each signal, and takes the worst one as the target factor. Between polls `sample()` returns the
- * cached factor, so the 200 ms admission tick never waits on Prometheus.
+ * cached factor, so only the tick that polls waits on Prometheus (at most `timeoutMs`).
  *
  * Moves fast down, slow up: a worse target is applied at once, a better one is approached by at most
  * `recoveryStep` per poll (default 0.2, so full speed comes back over ~5 healthy polls). That stops the rate

@@ -13,7 +13,7 @@ never jumps back to full speed. Without `PROMETHEUS_URL` the factor is static (`
 PromQL queries from `contracts/metrics.md` every `BACKPRESSURE_POLL_SECONDS` (5): booking/inventory DB p95 latency, DB
 error rate, DB in-flight queries and the booking 5xx ratio. Each signal scores 1 at or below its *ok* threshold, 0 at or
 above its *bad* threshold, linear in between, and the **worst** signal is the target factor. Between polls the cached
-factor is used, so a tick never waits on Prometheus.
+factor is used, so only one tick per poll waits on Prometheus, for at most 2 s (then it counts as down).
 
 | Signal | ok | bad | Env overrides |
 |---|---|---|---|
