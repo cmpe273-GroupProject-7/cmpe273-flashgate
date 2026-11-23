@@ -7,8 +7,8 @@ const SERVICE = 'admission';
  * Adaptive admission loop (T4): a token bucket per event, bounded by an in-flight cap.
  *
  * Every tick:
- *   1. rate = rateFor(feedback.sample()), between minRate and baseRate (static feedback for now, real
- *      booking/inventory metrics in T7).
+ *   1. rate = rateFor(feedback.sample()), between minRate and baseRate. The factor comes from booking/inventory
+ *      DB metrics in Prometheus (PrometheusFeedback, T7) or a static value when PROMETHEUS_URL is unset.
  *   2. Each event's bucket gains rate * elapsed tokens, capped at `burst`. Bucket size is what bounds a burst
  *      after an idle period; with the default burst = baseRate that is at most one second's worth.
  *   3. n = min(floor(tokens), maxBatch, maxInflight - inflight). The Admitter enforces the cap again inside
