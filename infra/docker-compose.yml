@@ -70,8 +70,11 @@ services:
 
   # --- app services (one image recipe, SERVICE build arg) ---
   # Edge proxy: the public entry point (http://localhost:8080). See nginx/nginx.conf.
+  # The image also serves the built React app at `/` (nginx/Dockerfile); the config mount lets you edit
+  # nginx.conf and `docker compose restart proxy` without a rebuild.
   proxy:
-    image: nginx:1.27-alpine
+    build: { context: .., dockerfile: infra/nginx/Dockerfile }
+    image: flashgate-proxy
     restart: unless-stopped
     ports: ["8080:8080"]
     volumes:
