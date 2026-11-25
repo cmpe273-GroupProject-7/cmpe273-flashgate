@@ -95,6 +95,19 @@ CREATE TABLE IF NOT EXISTS saga_state (
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS saga_state_deadline_idx ON saga_state (payment_deadline) WHERE status = 'PAYMENT_PENDING';
+-- Saga progress (S5, added after v1, additive). The saga's event handlers only record what happened; a worker does
+-- the HTTP calls (charge, cancel at the deadline, confirm/release) for rows whose next_attempt_at has come, so a
+-- crash, a restart or another saga copy picks up exactly where it stopped. outcome = what the saga decided
+-- (CONFIRM / RELEASE) while inventory has not acknowledged it yet. Databases created before this need the ALTER.
+ALTER TABLE saga_state ADD COLUMN IF NOT EXISTS idempotency_key TEXT,
+                       ADD COLUMN IF NOT EXISTS payment_method  TEXT,
+                       ADD COLUMN IF NOT EXISTS outcome         TEXT CHECK (outcome IN ('CONFIRM','RELEASE')),
+                       ADD COLUMN IF NOT EXISTS release_reason  TEXT,
+                       ADD COLUMN IF NOT EXISTS attempts        INTEGER NOT NULL DEFAULT 0,
+                       ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ,
+                       ADD COLUMN IF NOT EXISTS last_error      TEXT,
+                       ADD COLUMN IF NOT EXISTS created_at      TIMESTAMPTZ NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS saga_state_due_idx ON saga_state (next_attempt_at) WHERE status IN ('PAYMENT_PENDING','CANCELLING');
 
 -- Mock payments, one per hold (owner: Sukruti). idempotency_key makes redelivered requests safe;
 -- deadline + conditional status updates let a timeout cancel and a late success never both win.
