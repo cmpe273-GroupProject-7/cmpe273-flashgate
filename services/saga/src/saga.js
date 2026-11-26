@@ -27,15 +27,18 @@ import { withTransaction } from '@flashgate/common';
  *   CANCELLING                           -> deadline passed, worker asks payment to cancel
  *   outcome CONFIRM / RELEASE            -> worker tells inventory
  *   CONFIRMED (+ booking-confirmed in the outbox) / RELEASED   final
+ *   HELD -> RELEASED (inventory-released EXPIRED / CANCELLED)  the user never paid; inventory released the hold
  */
 
-export const TOPICS = ['booking-created', 'payment-requested', 'payment-succeeded', 'payment-failed'];
+export const TOPICS = ['booking-created', 'payment-requested', 'payment-succeeded', 'payment-failed', 'inventory-released'];
 const ACTIVE = ['PAYMENT_PENDING', 'CANCELLING'];
 
 export const RESULTS = Object.freeze({
   CONFIRMED: 'confirmed',
   RELEASED_FAILED: 'released_payment_failed',
   RELEASED_TIMEOUT: 'released_payment_timeout',
+  RELEASED_EXPIRED: 'released_expired', // never paid: the hold expired (inventory's expiry worker)
+  RELEASED_CANCELLED: 'released_cancelled', // never paid: the user cancelled
   ANOMALY: 'anomaly', // e.g. paid but inventory says the hold is gone: needs a human (refund)
 });
 
@@ -114,6 +117,28 @@ export async function handleEvent(tx, event, log = () => {}) {
       );
       if (!rowCount) log('info', `${event.type} ignored, already decided or not a payment in progress`, { holdId: p.holdId });
       return rowCount ? 'decided' : 'ignored';
+    }
+    case 'inventory-released': {
+      // Inventory released a hold the user never paid for (EXPIRED, CANCELLED): record it, so saga_state does not
+      // say HELD forever. Topics are not ordered against each other, so this can arrive BEFORE booking-created:
+      // then create the row as RELEASED, and the late booking-created (ON CONFLICT above) cannot make it HELD again.
+      // A release of a hold whose payment the saga is handling is the echo of the saga's own release (or, if the
+      // saga hasn't decided, something unexpected): left to the worker, which confirms or releases with inventory.
+      if (p.reason !== 'EXPIRED' && p.reason !== 'CANCELLED') return 'ignored';
+      const reason = p.reason;
+      const { rowCount } = await tx.query(
+        `INSERT INTO saga_state (hold_id, event_id, user_id, ticket_ids, amount_cents, status, release_reason)
+         VALUES ($1, $2, $3, $4, 0, 'RELEASED', $5)
+         ON CONFLICT (hold_id) DO UPDATE SET status = 'RELEASED', release_reason = EXCLUDED.release_reason,
+           next_attempt_at = NULL, updated_at = now()
+         WHERE saga_state.status = 'HELD'`,
+        [p.holdId, p.eventId, p.userId ?? '', p.ticketIds ?? [], reason],
+      );
+      if (!rowCount) {
+        log('warn', `inventory-released ${reason} ignored, payment already started or booking finished`, { holdId: p.holdId });
+        return 'ignored';
+      }
+      return reason === 'CANCELLED' ? RESULTS.RELEASED_CANCELLED : RESULTS.RELEASED_EXPIRED;
     }
     default:
       return 'ignored';

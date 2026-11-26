@@ -1,6 +1,6 @@
 import { startWithCleanup, startIdempotentConsumer, env, log, createPool } from '@flashgate/common';
 import { buildApp } from './app.js';
-import { handleEvent, readConfig, survivePostgresDrops, TOPICS } from './saga.js';
+import { handleEvent, readConfig, survivePostgresDrops, TOPICS, RESULTS } from './saga.js';
 
 const SERVICE = 'saga';
 const PORT = Number(env('PORT', '3006'));
@@ -10,7 +10,7 @@ const config = readConfig();
 const pool = survivePostgresDrops(createPool(), (err) => // DATABASE_URL, PG_POOL_MAX
   log(SERVICE, 'error', 'postgres connection dropped', { message: err.message }));
 
-const { app, loop, registry } = buildApp({
+const { app, loop, registry, outcomes } = buildApp({
   pool,
   config,
   paymentUrl: env('PAYMENT_URL', 'http://payment:3007'),
@@ -25,7 +25,13 @@ const consumer = await startIdempotentConsumer({
   topics: TOPICS,
   pool,
   registry,
-  handler: ({ event, tx }) => handleEvent(tx, event, (level, msg, extra) => log(SERVICE, level, msg, extra)),
+  handler: async ({ event, tx }) => {
+    const result = await handleEvent(tx, event, (level, msg, extra) => log(SERVICE, level, msg, extra));
+    // Holds released before any payment (expired, cancelled) finish here, not in the worker. Counted when handled;
+    // if the transaction then fails, the retry counts it again (rare; the table stays right).
+    if (result === RESULTS.RELEASED_EXPIRED || result === RESULTS.RELEASED_CANCELLED) outcomes.inc({ result });
+    return result;
+  },
 });
 loop.start();
 

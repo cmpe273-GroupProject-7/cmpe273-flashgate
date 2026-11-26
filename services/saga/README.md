@@ -12,7 +12,7 @@ Exposes `/healthz` and `/metrics` automatically via `@flashgate/common`.
 
 Two halves, both driven by the `saga_state` table, so nothing important lives only in memory:
 
-1. **Kafka handlers** (through the shared idempotent consumer, S2): `booking-created`, `payment-requested`, `payment-succeeded`, `payment-failed`. They only **record** what happened and when to act next (`next_attempt_at`), in the same transaction as `processed_events`.
+1. **Kafka handlers** (through the shared idempotent consumer, S2): `booking-created`, `payment-requested`, `payment-succeeded`, `payment-failed`, `inventory-released`. They only **record** what happened and when to act next (`next_attempt_at`), in the same transaction as `processed_events`.
 2. **A worker loop** picks rows whose `next_attempt_at` has come and does **one HTTP step** each:
 
 | Row state | Step |
@@ -45,6 +45,9 @@ The worker claims rows with a **lease** (`FOR UPDATE SKIP LOCKED`, `next_attempt
 | Payment finished but its event was lost | The retry/replay shows the final status; the saga decides from it | test |
 | Woken before the deadline | Never cancels early; sleeps until the deadline | test |
 | Duplicate / late events | Ignored once decided or finished; one `booking-confirmed` | test |
+| Hold expires or is cancelled before the user pays | `inventory-released` (`EXPIRED` / `CANCELLED`) moves `HELD` → `RELEASED` with that reason, so saga and inventory agree; a late Pay is ignored | test + Docker (abandoned hold) |
+| That release arrives before `booking-created` (topics are not ordered) | The row is created as `RELEASED`; the late `booking-created` can't make it `HELD` again | test |
+| A release of a hold whose payment the saga is handling | Not acted on (logged); the saga's own worker still decides with inventory. The echo of the saga's own release is ignored | test |
 | Paid but inventory refuses confirm (seats gone) | **Not** silently confirmed: logged `PAID BUT NOT CONFIRMED`, `saga_outcomes_total{result="anomaly"}`; needs a refund by a human. Not expected (payment-pending holds are never expired) | test |
 | SIGTERM | Finishes the message and the worker pass in flight, closes Kafka and Postgres | `startWithCleanup` |
 
@@ -67,7 +70,7 @@ Live drill (real inventory, booking, payment, outbox-publisher, two saga copies,
 
 | Metric | Type | Meaning |
 |---|---|---|
-| `saga_outcomes_total{result}` | counter | `confirmed`, `released_payment_failed`, `released_payment_timeout`, `anomaly` |
+| `saga_outcomes_total{result}` | counter | `confirmed`, `released_payment_failed`, `released_payment_timeout`, `released_expired`, `released_cancelled` (never paid), `anomaly` |
 | `saga_step_errors_total{step}` | counter | failed steps that will be retried (`charge`, `cancel`, `confirm`, `release`) |
 | `saga_in_progress` | gauge | bookings whose payment is still being handled (from the table) |
 | `saga_charges_unsent` | gauge | charges payment hasn't accepted yet: grows while payment is down (alert) |
