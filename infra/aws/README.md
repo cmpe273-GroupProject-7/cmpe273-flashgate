@@ -1,10 +1,10 @@
 # AWS deployment (issues #70–#74)
 
 - **Owner:** Thanzeel
-- One EC2 host (t3.large, us-west-2) runs the same compose stack as `npm run up`, plus Caddy for HTTPS.
+- One EC2 host (m7i-flex.large: 2 vCPU / 8 GB, us-west-2; the account is on the AWS Free plan, which only allows Free Tier types) runs the same compose stack as `npm run up`, plus Caddy for HTTPS.
   Public link: `https://<elastic-ip-with-dashes>.sslip.io` (free Let's Encrypt cert, no domain needed).
 - Grafana (read-only): `https://<host>/grafana/`. Prometheus, Redis, Postgres and Kafka are not exposed.
-- Cost: about $2/day (t3.large ~$61/month + 30 GB gp3 + public IPv4). Delete the stack after the demo.
+- Cost: about $2.50/day (m7i-flex.large ~$0.096/h + 30 GB gp3 + public IPv4), drawn from the Free plan credits. Delete the stack after the demo.
 
 ```
 browser ──https──▶ Caddy :443 ──▶ NGINX proxy :8080 ──▶ ingress ×3 / gateway / query / React app
@@ -50,7 +50,7 @@ After that, every merge to `main` that passes CI deploys itself.
 - **Grafana admin password:** `grep GRAFANA /opt/flashgate/shared/.env` on the host.
 - **Reset all data:** on the host, `docker compose -p flashgate down -v`, then redeploy.
 - **Bigger box for a load test:** stop the instance, change the type (or redeploy the stack with
-  `--parameter-overrides InstanceType=t3.xlarge`). The Elastic IP and URL stay the same.
+  `--parameter-overrides InstanceType=m7i-flex.xlarge`). The Elastic IP and URL stay the same.
 - **Custom domain:** point an A record at the Elastic IP, add `CUSTOM_DOMAIN=tickets.example.com` to
   `/opt/flashgate/shared/.env`, and redeploy.
 

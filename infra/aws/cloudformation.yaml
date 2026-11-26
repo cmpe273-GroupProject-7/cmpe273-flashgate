@@ -7,9 +7,11 @@ Description: >-
 Parameters:
   InstanceType:
     Type: String
-    Default: t3.large
-    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge]
-    Description: 8 GB (t3.large) runs the whole stack; t3.xlarge for load tests against the cloud.
+    Default: m7i-flex.large
+    AllowedValues: [m7i-flex.large, m7i-flex.xlarge, t3.medium, t3.large, t3.xlarge, t3.2xlarge]
+    Description: >-
+      2 vCPU / 8 GB runs the whole stack. m7i-flex.large is allowed on the AWS Free plan (our account);
+      t3.large is the same size on a paid plan; xlarge sizes for load tests against the cloud.
   VolumeSize:
     Type: Number
     Default: 30
