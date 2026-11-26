@@ -26,6 +26,12 @@ from sending a row twice.
 built from the row: `eventId` = `event_id`, `type` = `topic`, `aggregateId` = `key`, `occurredAt` = `created_at`,
 `version` = 1, so a resend always carries the same `eventId`. Only the six contract topics are accepted.
 
+**Topics and partitions.** At startup, before the first send, the publisher makes sure the six topics exist with
+`KAFKA_TOPIC_PARTITIONS` (3) partitions (`ensureTopics` in `@flashgate/common`; the consumers do the same).
+Otherwise Kafka's auto-create would make a topic with 1 partition if the publisher starts first, and a second saga
+copy would get no partition to read. A topic with fewer partitions is grown; Kafka never shrinks one. Each booking's
+events still stay in order, because they all have the same key (holdId) and so the same partition.
+
 ## Failure and restart behaviour
 
 Everything the publisher needs is in the `outbox` table, so any crash or restart is safe:
@@ -51,6 +57,7 @@ After fixing the cause, `UPDATE outbox SET failed_at = NULL, last_error = NULL W
 |---|---|---|
 | `DATABASE_URL` | `postgres://flashgate:flashgate@localhost:5432/flashgate` | |
 | `KAFKA_BROKERS` | `localhost:29092` | |
+| `KAFKA_TOPIC_PARTITIONS` | `3` | partitions per event topic; set it the same for every service. Raise it to run more consumer copies; it can't be lowered |
 | `OUTBOX_BATCH_SIZE` | `100` | rows per transaction; a full batch polls again immediately |
 | `OUTBOX_POLL_MS` | `200` | wait when the outbox is empty |
 

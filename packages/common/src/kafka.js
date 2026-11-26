@@ -89,6 +89,51 @@ export async function createConsumer(groupId, { kafka = createKafka(groupId), fr
   };
 }
 
+/** Partitions for the event topics: up to this many copies of a consumer (e.g. 2 sagas) can work at once. */
+export const DEFAULT_PARTITIONS = 3;
+
+/**
+ * Makes sure each topic exists with at least `partitions` partitions, and waits for leaders. Safe on every
+ * restart and from several services starting at once:
+ * - a missing topic is created with that many partitions;
+ * - an existing topic with fewer (e.g. auto-created by Kafka with 1) is grown; Kafka can't shrink, so more is left alone.
+ * Call it at startup, before producing or subscribing, so Kafka's auto-create (1 partition) never wins the race.
+ * Growing a topic moves where new messages for a key land, so a key's order is only kept for messages sent
+ * after the change; do it when nothing is in flight (first deploy, or a quiet moment).
+ *
+ *   await ensureTopics(kafka, [{ topic: 'booking-created' }, { topic: 'booking-created.dlq', partitions: 1 }])
+ */
+export async function ensureTopics(kafka, specs, {
+  partitions = Number(process.env.KAFKA_TOPIC_PARTITIONS ?? DEFAULT_PARTITIONS),
+} = {}) {
+  const want = new Map(specs.map(({ topic, partitions: p }) => [topic, p ?? partitions]));
+  for (const [topic, count] of want) {
+    if (!Number.isInteger(count) || count < 1) throw new Error(`bad partition count ${count} for ${topic}`);
+  }
+  const admin = kafka.admin();
+  await admin.connect();
+  try {
+    // Already-existing topics are skipped by Kafka (kafkajs returns false instead of throwing).
+    await admin.createTopics({ waitForLeaders: true, topics: [...want].map(([topic, numPartitions]) => ({ topic, numPartitions })) });
+    const counts = async () => new Map((await admin.fetchTopicMetadata({ topics: [...want.keys()] })).topics
+      .map((t) => [t.name, t.partitions.length]));
+    const short = (have) => [...want].filter(([topic, count]) => (have.get(topic) ?? 0) < count);
+    const grow = short(await counts());
+    if (grow.length > 0) {
+      try {
+        await admin.createPartitions({ topicPartitions: grow.map(([topic, count]) => ({ topic, count })) });
+      } catch (err) {
+        // Another service grew it at the same moment ("already has N partitions"); the check below decides.
+        if (err.type !== 'INVALID_PARTITIONS') throw err;
+      }
+      const still = short(await counts());
+      if (still.length > 0) throw new Error(`topics still below their partition count: ${still.map(([t]) => t).join(', ')}`);
+    }
+  } finally {
+    await admin.disconnect();
+  }
+}
+
 /** Wraps a disconnect so shutdown paths can call it more than once; later calls get the first promise. */
 function once(fn) {
   let result;

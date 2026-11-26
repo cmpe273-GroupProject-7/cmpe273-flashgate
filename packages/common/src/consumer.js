@@ -1,5 +1,5 @@
 import client from 'prom-client';
-import { createKafka, parseEnvelope, EnvelopeError } from './kafka.js';
+import { createKafka, parseEnvelope, EnvelopeError, ensureTopics } from './kafka.js';
 import { withTransaction } from './db.js';
 
 /**
@@ -97,6 +97,7 @@ export async function startIdempotentConsumer({
   retryCapMs = Number(process.env.CONSUMER_RETRY_CAP_MS ?? 16000),
   heartbeatEveryMs = 2000,
   fromBeginning = true,
+  partitions, // default: KAFKA_TOPIC_PARTITIONS or 3 (see ensureTopics)
   registry,
   log = defaultLog(groupId),
 }) {
@@ -106,14 +107,10 @@ export async function startIdempotentConsumer({
 
   // A service usually starts before anyone has written to its topics. Subscribing to a topic that doesn't exist
   // yet fails while Kafka is still creating it, so create the topics and their DLQs first and wait for leaders.
-  // Existing topics are left as they are, so this is safe on every restart.
-  const admin = kafka.admin();
-  await admin.connect();
-  try {
-    await admin.createTopics({ waitForLeaders: true, topics: [...topics, ...topics.map((t) => `${t}.dlq`)].map((topic) => ({ topic })) });
-  } finally {
-    await admin.disconnect();
-  }
+  // Topics get KAFKA_TOPIC_PARTITIONS (3) partitions so several copies of a consumer share the work; DLQs need 1.
+  // Safe on every restart: existing topics are only grown, never recreated.
+  await ensureTopics(kafka, [...topics.map((topic) => ({ topic })), ...topics.map((t) => ({ topic: `${t}.dlq`, partitions: 1 }))],
+    { partitions });
 
   const dlqProducer = kafka.producer({ idempotent: true, maxInFlightRequests: 1, allowAutoTopicCreation: true });
   const consumer = kafka.consumer({ groupId, allowAutoTopicCreation: true });

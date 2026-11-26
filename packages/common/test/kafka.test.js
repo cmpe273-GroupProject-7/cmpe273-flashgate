@@ -2,7 +2,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  createKafka, createProducer, createConsumer, validateEnvelope, parseEnvelope, EnvelopeError,
+  createKafka, createProducer, createConsumer, validateEnvelope, parseEnvelope, EnvelopeError, ensureTopics,
 } from '../src/kafka.js';
 
 const BROKERS = process.env.TEST_KAFKA_BROKERS ?? process.env.KAFKA_BROKERS ?? 'localhost:29092';
@@ -83,6 +83,103 @@ test('publish rejects an invalid envelope before sending', async (t) => {
   try {
     await assert.rejects(producer.publish([{ topic: 'x', event: { nope: true } }]), EnvelopeError);
   } finally {
+    await producer.disconnect();
+  }
+});
+
+// ensureTopics: run at every service start, so it must create, grow, leave alone and survive racing copies.
+async function partitionCounts(topics) {
+  const admin = kafka.admin();
+  await admin.connect();
+  try {
+    const { topics: meta } = await admin.fetchTopicMetadata({ topics });
+    return Object.fromEntries(meta.map((t) => [t.name, t.partitions.length]));
+  } finally {
+    await admin.disconnect();
+  }
+}
+async function createWith(topic, numPartitions) {
+  const admin = kafka.admin();
+  await admin.connect();
+  try {
+    await admin.createTopics({ waitForLeaders: true, topics: [{ topic, numPartitions }] });
+  } finally {
+    await admin.disconnect();
+  }
+}
+function dropAfter(t, topics) {
+  t.after(async () => {
+    const admin = kafka.admin();
+    await admin.connect();
+    await admin.deleteTopics({ topics }).catch(() => {});
+    await admin.disconnect();
+  });
+}
+
+test('ensureTopics creates missing topics: 3 partitions by default, or the count asked for', async (t) => {
+  if (!kafka) return t.skip(`Kafka not reachable at ${BROKERS}`);
+  const a = `test-ensure-${randomUUID()}`;
+  const dlq = `${a}.dlq`;
+  dropAfter(t, [a, dlq]);
+  await ensureTopics(kafka, [{ topic: a }, { topic: dlq, partitions: 1 }]);
+  assert.deepEqual(await partitionCounts([a, dlq]), { [a]: 3, [dlq]: 1 });
+});
+
+test('ensureTopics grows a topic Kafka auto-created with 1 partition, and never shrinks a bigger one', async (t) => {
+  if (!kafka) return t.skip(`Kafka not reachable at ${BROKERS}`);
+  const small = `test-ensure-small-${randomUUID()}`;
+  const big = `test-ensure-big-${randomUUID()}`;
+  dropAfter(t, [small, big]);
+  await createWith(small, 1);
+  await createWith(big, 5);
+  await ensureTopics(kafka, [{ topic: small }, { topic: big }], { partitions: 3 });
+  assert.deepEqual(await partitionCounts([small, big]), { [small]: 3, [big]: 5 });
+  await ensureTopics(kafka, [{ topic: small }, { topic: big }], { partitions: 3 }); // a restart: nothing to do
+  assert.deepEqual(await partitionCounts([small, big]), { [small]: 3, [big]: 5 });
+});
+
+test('ensureTopics: several services starting at once all succeed (create and grow races)', async (t) => {
+  if (!kafka) return t.skip(`Kafka not reachable at ${BROKERS}`);
+  const fresh = `test-ensure-race-new-${randomUUID()}`;
+  const old = `test-ensure-race-old-${randomUUID()}`;
+  dropAfter(t, [fresh, old]);
+  await createWith(old, 1);
+  await Promise.all(Array.from({ length: 4 }, () => ensureTopics(kafka, [{ topic: fresh }, { topic: old }], { partitions: 3 })));
+  assert.deepEqual(await partitionCounts([fresh, old]), { [fresh]: 3, [old]: 3 });
+});
+
+test('ensureTopics rejects a bad partition count before touching Kafka', async () => {
+  await assert.rejects(ensureTopics({ admin: () => assert.fail('no Kafka call') }, [{ topic: 'x', partitions: 0 }]), /bad partition count/);
+});
+
+test('with 3 partitions, each key still arrives in the order it was sent', async (t) => {
+  if (!kafka) return t.skip(`Kafka not reachable at ${BROKERS}`);
+  const topic = `test-order3-${randomUUID()}`;
+  dropAfter(t, [topic]);
+  await ensureTopics(kafka, [{ topic }], { partitions: 3 });
+  const keys = Array.from({ length: 6 }, (_, i) => `hold-${i}`);
+  const sent = keys.flatMap((k) => [envelope(k), envelope(k), envelope(k)]).sort(() => Math.random() - 0.5);
+  const producer = await createProducer('kafka-test-producer', { kafka });
+  const consumer = await createConsumer(`kafka-test-${randomUUID()}`, { kafka });
+  try {
+    await producer.publish(sent.map((event) => ({ topic, event })));
+    const received = [];
+    const partitions = new Set();
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timed out waiting for messages')), 20000);
+      consumer.run([topic], async ({ event, partition }) => {
+        received.push(event);
+        partitions.add(partition);
+        if (received.length === sent.length) { clearTimeout(timer); resolve(); }
+      }).catch(reject);
+    });
+    for (const k of keys) {
+      const ids = (list) => list.filter((e) => e.aggregateId === k).map((e) => e.eventId);
+      assert.deepEqual(ids(received), ids(sent), `order kept for ${k}`);
+    }
+    assert.ok(partitions.size > 1, 'keys were spread over more than one partition');
+  } finally {
+    await consumer.disconnect();
     await producer.disconnect();
   }
 });
