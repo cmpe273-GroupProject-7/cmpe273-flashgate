@@ -1,0 +1,6 @@
+# Shell scripts, compose and Caddy files run on Linux (AWS host, containers): keep LF on every OS.
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+Caddyfile text eol=lf
+*.conf text eol=lf

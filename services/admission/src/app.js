@@ -56,6 +56,7 @@ export function buildApp({
       burst: controller.burst,
       maxInflight: Number.isFinite(admitter.maxInflight) ? admitter.maxInflight : null,
       events: [...controller.events],
+      feedback: controller.feedback.describe?.() ?? null,
     });
   });
 

@@ -1,4 +1,4 @@
-import { withTransaction } from '@flashgate/common';
+import { withTransaction, backoffMs } from '@flashgate/common';
 
 /**
  * Mock payment processor (S3). Everything lives in the `payments` table, so a crash or restart never loses or
@@ -7,6 +7,7 @@ import { withTransaction } from '@flashgate/common';
  *  - createPayment()  stores a PROCESSING row. Idempotent by key: the same key returns the same payment.
  *  - processDue()     the worker: finishes PROCESSING rows whose (simulated) processing time is over, and writes
  *                     payment-succeeded / payment-failed to the outbox in the SAME transaction as the status change.
+ *                     A temporary processor_error is retried with backoff + jitter inside the deadline (see below).
  *  - cancelPayment()  the saga's timeout (cancel-first): cancels only if the payment is still PROCESSING.
  *                     Whichever of the worker and the cancel locks the row first wins; the other sees a final status.
  *
@@ -18,6 +19,13 @@ import { withTransaction } from '@flashgate/common';
  *   tok_slow            never finishes before the deadline, so the saga's cancel wins (PAYMENT_TIMEOUT)
  *   tok_lateSuccess     succeeds just before the deadline (tests "timeout fired, but payment already succeeded")
  *   anything else       fails, reason invalid_payment_method (no default success)
+ *
+ * Retries: only processor_error is temporary ("time can fix it"); a decline or a bad card is final at once.
+ * After a processor_error the payment stays PROCESSING and the next try is due at retry_at = now + backoff (equal
+ * jitter, so a burst of errors doesn't retry in lockstep) + processing time. It gives up (FAILED, processor_error)
+ * after PAYMENT_MAX_ATTEMPTS tries, or earlier if the next answer would land too close to the deadline (within
+ * PAYMENT_RETRY_MARGIN_MS), so a retry never runs into the saga's cancel and nothing is charged after the deadline.
+ * Only the final result writes an event: the saga sees nothing new.
  */
 
 export const TOKENS = Object.freeze({
@@ -60,6 +68,10 @@ export function readConfig(e = process.env) {
     failureRate: num('PAYMENT_FAILURE_RATE', 0, { max: 1 }),
     timeoutGraceMs: num('PAYMENT_TIMEOUT_GRACE_MS', 30000),
     lateSuccessMarginMs: num('PAYMENT_LATE_SUCCESS_MARGIN_MS', 2000),
+    maxAttempts: num('PAYMENT_MAX_ATTEMPTS', 3, { min: 1 }),
+    retryBaseMs: num('PAYMENT_RETRY_BASE_MS', 1000),
+    retryCapMs: num('PAYMENT_RETRY_CAP_MS', 8000),
+    retryMarginMs: num('PAYMENT_RETRY_MARGIN_MS', 1000),
   };
 }
 
@@ -183,14 +195,14 @@ export function decide(paymentMethod, { failureRate = 0, random = Math.random } 
 //  - processing time is over AND the deadline hasn't passed (normal path), or
 //  - the deadline passed more than `grace` ago and nobody cancelled (safety net if the saga is down).
 // Between the deadline and deadline+grace a row is left alone, so the saga's cancel decides (PAYMENT_TIMEOUT).
-// Processing time comes from the card and the env, so it needs no column and survives restarts.
+// Processing time comes from the card and the env (or retry_at after a processor_error), so it survives restarts.
 const DUE = `
   SELECT p.*, clock_timestamp() AS checked_at
   FROM payments p
   CROSS JOIN LATERAL (SELECT CASE p.payment_method
       WHEN '${TOKENS.SLOW}' THEN NULL
       WHEN '${TOKENS.LATE_SUCCESS}' THEN GREATEST(p.created_at, p.deadline - make_interval(secs => $2::float8 / 1000))
-      ELSE p.created_at + make_interval(secs => $1::float8 / 1000)
+      ELSE COALESCE(p.retry_at, p.created_at + make_interval(secs => $1::float8 / 1000))
     END AS ready_at) r
   WHERE p.status = 'PROCESSING'
     AND ((r.ready_at <= clock_timestamp() AND clock_timestamp() <= p.deadline)
@@ -202,20 +214,41 @@ const DUE = `
 /**
  * Finish due payments: status change + outbox row in one transaction (both or neither). Rows are locked with
  * SKIP LOCKED, so two workers (or a worker and a cancel) never finish the same payment twice.
- * Returns the finished payments [{ holdId, status, reason, ageMs }].
+ * Returns the finished payments [{ holdId, status, reason, attempts, ageMs }]; retries scheduled in this pass are
+ * reported through onRetry({ holdId, attempt, retryInMs }) and are not in the result.
  */
-export async function processDue(pool, { latencyMs = 0, lateSuccessMarginMs = 2000, timeoutGraceMs = 30000, failureRate = 0, random, batchSize = 50 } = {}) {
+export async function processDue(pool, {
+  latencyMs = 0, lateSuccessMarginMs = 2000, timeoutGraceMs = 30000, failureRate = 0, random, batchSize = 50,
+  maxAttempts = 3, retryBaseMs = 1000, retryCapMs = 8000, retryMarginMs = 1000, jitter = Math.random, onRetry = () => {},
+} = {}) {
   return withTransaction(pool, async (tx) => {
     const { rows } = await tx.query(DUE, [latencyMs, lateSuccessMarginMs, timeoutGraceMs, batchSize]);
     const done = [];
     for (const row of rows) {
-      const outcome = new Date(row.checked_at) > new Date(row.deadline)
+      const checkedAt = new Date(row.checked_at);
+      const attempt = row.attempts + 1; // this try
+      const outcome = checkedAt > new Date(row.deadline)
         ? { status: 'FAILED', reason: REASONS.DEADLINE }
         : decide(row.payment_method, { failureRate, random });
 
+      if (outcome.reason === REASONS.PROCESSOR_ERROR && attempt < maxAttempts) {
+        const retryInMs = backoffMs(attempt, { baseMs: retryBaseMs, capMs: retryCapMs, random: jitter }) + latencyMs;
+        const retryAt = new Date(checkedAt.getTime() + retryInMs);
+        if (retryAt.getTime() <= new Date(row.deadline).getTime() - retryMarginMs) {
+          await tx.query(
+            'UPDATE payments SET attempts = $2, retry_at = $3, updated_at = now() WHERE hold_id = $1',
+            [row.hold_id, attempt, retryAt],
+          );
+          onRetry({ holdId: row.hold_id, attempt, retryInMs: Math.round(retryInMs) });
+          continue; // still PROCESSING: no event, the saga keeps waiting
+        }
+        // No time left for another try before the deadline: give up now (below) instead of racing the cancel.
+      }
+
+      const tries = outcome.reason === REASONS.DEADLINE ? row.attempts : attempt; // a deadline failure made no try
       await tx.query(
-        'UPDATE payments SET status = $2, failure_reason = $3, updated_at = now() WHERE hold_id = $1',
-        [row.hold_id, outcome.status, outcome.reason ?? null],
+        'UPDATE payments SET status = $2, failure_reason = $3, attempts = $4, updated_at = now() WHERE hold_id = $1',
+        [row.hold_id, outcome.status, outcome.reason ?? null, tries],
       );
       const [topic, payload] = outcome.status === 'SUCCEEDED'
         ? ['payment-succeeded', { holdId: row.hold_id, paymentId: row.payment_id, amountCents: row.amount_cents, userId: row.user_id }]
@@ -225,7 +258,7 @@ export async function processDue(pool, { latencyMs = 0, lateSuccessMarginMs = 20
         'INSERT INTO outbox (event_id, topic, key, payload) VALUES (gen_random_uuid(), $1, $2, $3)',
         [topic, row.hold_id, JSON.stringify(payload)],
       );
-      done.push({ holdId: row.hold_id, status: outcome.status, reason: outcome.reason ?? null, ageMs: new Date(row.checked_at) - new Date(row.created_at) });
+      done.push({ holdId: row.hold_id, status: outcome.status, reason: outcome.reason ?? null, attempts: tries, ageMs: checkedAt - new Date(row.created_at) });
     }
     return done;
   });

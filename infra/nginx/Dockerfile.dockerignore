@@ -1,0 +1,8 @@
+# BuildKit reads this for infra/nginx/Dockerfile only: send just what the proxy image needs.
+*
+!package.json
+!package-lock.json
+!frontend
+!infra/nginx/nginx.conf
+frontend/node_modules
+frontend/dist

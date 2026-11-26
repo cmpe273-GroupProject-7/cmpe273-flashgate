@@ -9,7 +9,7 @@ function formatWait(seconds) {
   return `${minutes} minute${minutes === 1 ? '' : 's'}`
 }
 
-export default function WaitingRoom({ queueToken, eventId, onLeave }) {
+export default function WaitingRoom({ queueToken, eventId, onLeave, onCheckout }) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
   const [connection, setConnection] = useState('Connecting')
@@ -126,10 +126,16 @@ export default function WaitingRoom({ queueToken, eventId, onLeave }) {
       )}
 
       {state === 'ADMITTED' && (
-        <p>
-          Your turn has arrived. Keep your admission token for the
-          next booking step.
-        </p>
+        <div>
+          <p>Your turn has arrived. You can now reserve your tickets.</p>
+          <button
+            type="button"
+            onClick={() => onCheckout(status.admissionToken)}
+            disabled={!status?.admissionToken}
+          >
+            Continue to checkout
+          </button>
+        </div>
       )}
 
       {state === 'EXPIRED' && (

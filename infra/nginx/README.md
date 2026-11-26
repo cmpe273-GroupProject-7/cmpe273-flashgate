@@ -1,6 +1,7 @@
 # Edge proxy
 
 NGINX in front of the three `ingress` replicas: the only public entry point (`http://localhost:8080`).
+It also serves the React app, so the UI and every API it calls share one origin (no CORS, no per-service ports).
 
 | Path | Goes to | Notes |
 |---|---|---|
@@ -10,9 +11,18 @@ NGINX in front of the three `ingress` replicas: the only public entry point (`ht
 | `/bookings*` | gateway | |
 | `/events*` | query | |
 | `/healthz` | proxy itself | |
+| `/` (anything else) | the built React app | baked into the image by `Dockerfile`; unknown paths fall back to `index.html` |
+| `/assets/*` | the built React app | Vite fingerprints these, so they are cached for a year |
 
 `least_conn` balancing (SSE streams are long-lived). Replicas use `resolve`, so the proxy starts and keeps routing
-while one is stopped. Every response carries `X-Upstream` with the replica(s) tried.
+while one is stopped. Every proxied response carries `X-Upstream` with the replica(s) tried.
+
+## The image
+`infra/nginx/Dockerfile` builds `frontend/` (`npm run build -w frontend`) and copies `dist/` into `nginx:1.27-alpine`
+next to `nginx.conf`. Compose still mounts `nginx.conf`, so a config change only needs `docker compose restart proxy`;
+a frontend change needs `docker compose up -d --build proxy`. `Dockerfile.dockerignore` keeps the build context to
+the root `package*.json`, `frontend/` and `nginx.conf`. `infra/test/proxy.test.js` checks that every call in
+`frontend/src/api.js` routes to the right service and that the image serves what NGINX expects.
 
 ## Why FIFO survives multiple replicas
 Ingress keeps no ordering state of its own. Every join runs the same Lua script on the one Redis

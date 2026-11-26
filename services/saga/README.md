@@ -2,13 +2,88 @@
 
 - **Owner:** Sukruti
 - **Port:** 3006
-- **Responsibility:** Saga orchestrator for booking/payment lifecycle: confirm hold on payment success, release on failure/timeout
+- **Responsibility:** Saga orchestrator for the booking/payment lifecycle: on `payment-requested` charge through payment; on success confirm the hold and emit `booking-confirmed`; on failure or timeout release the hold.
 
-Run locally: `npm run dev -w @flashgate/saga` (needs `npm install` at repo root first).
+Run locally: `npm run dev -w @flashgate/saga` (needs `npm install` at repo root, and the compose Postgres + Kafka; payment and inventory for real bookings).
+Tests: `npm test -w @flashgate/saga` (Postgres only; payment and inventory are faked so tests can make them fail).
 Exposes `/healthz` and `/metrics` automatically via `@flashgate/common`.
+
+## How it works
+
+Two halves, both driven by the `saga_state` table, so nothing important lives only in memory:
+
+1. **Kafka handlers** (through the shared idempotent consumer, S2): `booking-created`, `payment-requested`, `payment-succeeded`, `payment-failed`, `inventory-released`. They only **record** what happened and when to act next (`next_attempt_at`), in the same transaction as `processed_events`.
+2. **A worker loop** picks rows whose `next_attempt_at` has come and does **one HTTP step** each:
+
+| Row state | Step |
+|---|---|
+| `PAYMENT_PENDING`, no deadline yet | **charge**: `POST /payments` with `idempotencyKey = holdId:clientKey`. When payment accepts, save its deadline and sleep until it |
+| deadline passed, no result | **cancel** (cancel-first): `CANCELLED`/`FAILED` → release, `SUCCEEDED` → confirm, **404 → the charge never arrived, send it (never release)** |
+| outcome `CONFIRM` | `POST /inventory/holds/{id}/confirm {paymentId}`, then `CONFIRMED` + `booking-confirmed` in the outbox in one transaction |
+| outcome `RELEASE` | `POST /inventory/holds/{id}/release {reason}` (inventory writes `inventory-released`), then `RELEASED` |
+
+The worker claims rows with a **lease** (`FOR UPDATE SKIP LOCKED`, `next_attempt_at = now + lease`): several saga copies share the work, and if a copy dies mid-step the row becomes due again when its lease ends.
+
+### Rules
+- **Seats are released only for payment reasons:** card failed (`PAYMENT_FAILED`) or payment didn't finish by its deadline (`PAYMENT_TIMEOUT`). Never because the saga, payment or inventory was down: those steps are **retried forever** with backoff (and visible in metrics). Our outage shouldn't cost the user their seats.
+- **The payment deadline starts when payment accepts the charge**, not when the user clicked Pay.
+- **No in-memory timers:** the deadline is a column; any saga copy enforces it.
+- **Every step is idempotent** (payment idempotency key, inventory confirm/release), so redoing a step after a crash is safe.
+- `payment-requested` only starts a payment from `HELD`; a late or repeated event changes nothing.
+- The client's `Idempotency-Key` is scoped to the hold (`holdId:key`) because payment keys are unique across all holds.
+
+## Failure and restart behaviour
+
+| What fails | What happens | Checked by |
+|---|---|---|
+| Payment service down when the user pays | Charge retried with backoff, unlimited; hold stays `PAYMENT_PENDING`; confirmed once payment is back | test + live drill (payment killed for 8s) |
+| Inventory down when confirming / releasing | Retried until it answers; one `booking-confirmed` | test |
+| Saga killed (all copies) | Events wait in Kafka, state in Postgres; after restart it continues | live drill (`kill -9` both copies) |
+| Saga copy dies mid-step | Lease ends, another copy redoes the step (idempotent) | test |
+| Two copies running | Each booking handled by one copy at a time (`SKIP LOCKED`) | test (3 workers, 12 bookings) |
+| Two copies reading Kafka | Topics have 3 partitions (`KAFKA_TOPIC_PARTITIONS`), so both copies read events, not just one; a copy that dies hands its partitions to the other | D2 drill: replay split 276 / 341 between the copies |
+| Charge reached payment but the answer was lost | Retry with the same key returns the same payment: charged once | test |
+| Payment finished but its event was lost | The retry/replay shows the final status; the saga decides from it | test |
+| Woken before the deadline | Never cancels early; sleeps until the deadline | test |
+| Duplicate / late events | Ignored once decided or finished; one `booking-confirmed` | test |
+| Hold expires or is cancelled before the user pays | `inventory-released` (`EXPIRED` / `CANCELLED`) moves `HELD` → `RELEASED` with that reason, so saga and inventory agree; a late Pay is ignored | test + Docker (abandoned hold) |
+| That release arrives before `booking-created` (topics are not ordered) | The row is created as `RELEASED`; the late `booking-created` can't make it `HELD` again | test |
+| A release of a hold whose payment the saga is handling | Not acted on (logged); the saga's own worker still decides with inventory. The echo of the saga's own release is ignored | test |
+| Paid but inventory refuses confirm (seats gone) | **Not** silently confirmed: logged `PAID BUT NOT CONFIRMED`, `saga_outcomes_total{result="anomaly"}`; needs a refund by a human. Not expected (payment-pending holds are never expired) | test |
+| SIGTERM | Finishes the message and the worker pass in flight, closes Kafka and Postgres | `startWithCleanup` |
+
+Live drill (real inventory, booking, payment, outbox-publisher, two saga copies, local Postgres/Kafka): `tok_visa` → CONFIRMED, `tok_chargeDeclined` → RELEASED (`PAYMENT_FAILED`), `tok_slow` → RELEASED (`PAYMENT_TIMEOUT`, 4s deadline), payment down 8s → CONFIRMED after restart, both sagas `kill -9` → CONFIRMED after restart; one payment per hold, one event each, 0 errors.
+
+## Config
+
+| Env | Default | Meaning |
+|---|---|---|
+| `PAYMENT_URL` | `http://payment:3007` | Payment service |
+| `INVENTORY_URL` | `http://inventory:3005` | Inventory service |
+| `SAGA_PAYMENT_TIMEOUT_MS` | `60000` | Payment deadline, counted from when payment accepts the charge |
+| `SAGA_LEASE_MS` | `30000` | How long a claimed step is reserved for one saga copy |
+| `SAGA_RETRY_BASE_MS` / `SAGA_RETRY_CAP_MS` | `500` / `30000` | Backoff for failed steps (exponential, jittered, no limit on attempts) |
+| `SAGA_HTTP_TIMEOUT_MS` | `5000` | Timeout for each call to payment / inventory |
+| `SAGA_POLL_MS` | `200` | Worker poll interval |
+| `KAFKA_BROKERS`, `DATABASE_URL`, `CONSUMER_MAX_RETRIES` | | see `@flashgate/common` |
+
+## Metrics
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `saga_outcomes_total{result}` | counter | `confirmed`, `released_payment_failed`, `released_payment_timeout`, `released_expired`, `released_cancelled` (never paid), `anomaly` |
+| `saga_step_errors_total{step}` | counter | failed steps that will be retried (`charge`, `cancel`, `confirm`, `release`) |
+| `saga_in_progress` | gauge | bookings whose payment is still being handled (from the table) |
+| `saga_charges_unsent` | gauge | charges payment hasn't accepted yet: grows while payment is down (alert) |
+| `saga_oldest_in_progress_seconds` | gauge | age of the oldest booking in progress: alert if it keeps growing |
+| consumer metrics | | `dlq_messages_total`, `consumer_*` from the shared consumer (S2) |
+
+## Known limitations
+- A message that fails in the handler itself (e.g. a malformed payload) still goes to the DLQ after the consumer's 5 retries (S2 behaviour); payment/inventory outages don't, because handlers never call them.
+- "Paid but not confirmed" needs a manual refund (no refund flow).
 
 ## Status
 - [x] Skeleton running
-- [ ] Core logic
-- [ ] Tests
-- [ ] Metrics & dashboard panel
+- [x] Core logic
+- [x] Tests
+- [ ] Dashboard panel (metrics above)

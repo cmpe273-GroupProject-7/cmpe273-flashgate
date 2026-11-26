@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { getEvents, joinQueue } from './api'
 import WaitingRoom from './WaitingRoom'
+import Checkout from './Checkout'
+import BookingResult from './BookingResult'
 import './App.css'
 
 function normalizeEvents(data) {
@@ -15,6 +17,8 @@ export default function App() {
   const [eventId, setEventId] = useState('')
   const [userId, setUserId] = useState('')
   const [queueToken, setQueueToken] = useState('')
+  const [admissionToken, setAdmissionToken] = useState('')
+  const [holdId, setHoldId] = useState('')
   const [joining, setJoining] = useState(false)
   const [joinError, setJoinError] = useState('')
 
@@ -67,6 +71,12 @@ export default function App() {
     }
   }
 
+  function handleBackToEvents() {
+    setQueueToken('')
+    setAdmissionToken('')
+    setHoldId('')
+  }
+
   return (
     <main className="app-shell">
       <header className="site-header">
@@ -77,11 +87,25 @@ export default function App() {
         <span className="header-label">Fair access. Real-time queues.</span>
       </header>
 
-      {queueToken ? (
+      {holdId ? (
+        <BookingResult
+          holdId={holdId}
+          onBack={handleBackToEvents}
+        />
+      ) : admissionToken ? (
+        <Checkout
+          eventId={eventId}
+          userId={userId}
+          admissionToken={admissionToken}
+          onPaymentStarted={setHoldId}
+          onBack={handleBackToEvents}
+        />
+      ) : queueToken ? (
         <WaitingRoom
           queueToken={queueToken}
           eventId={eventId}
-          onLeave={() => setQueueToken('')}
+          onCheckout={setAdmissionToken}
+          onLeave={handleBackToEvents}
         />
       ) : (
         <>

@@ -5,7 +5,8 @@ import { readConfig, survivePostgresDrops } from './payments.js';
 const SERVICE = 'payment';
 const PORT = Number(env('PORT', '3007'));
 
-// PAYMENT_LATENCY_MS, PAYMENT_FAILURE_RATE, PAYMENT_TIMEOUT_GRACE_MS, PAYMENT_LATE_SUCCESS_MARGIN_MS
+// PAYMENT_LATENCY_MS, PAYMENT_FAILURE_RATE, PAYMENT_TIMEOUT_GRACE_MS, PAYMENT_LATE_SUCCESS_MARGIN_MS,
+// PAYMENT_MAX_ATTEMPTS, PAYMENT_RETRY_BASE_MS, PAYMENT_RETRY_CAP_MS, PAYMENT_RETRY_MARGIN_MS
 const config = readConfig();
 const pool = survivePostgresDrops(createPool(), (err) => // DATABASE_URL, PG_POOL_MAX
   log(SERVICE, 'error', 'postgres connection dropped', { message: err.message }));

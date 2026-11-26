@@ -47,7 +47,12 @@ test('decide(): test cards and the failure rate', () => {
 });
 
 test('readConfig(): defaults, env values, and bad values stop startup', () => {
-  assert.deepEqual(readConfig({}), { latencyMs: 0, failureRate: 0, timeoutGraceMs: 30000, lateSuccessMarginMs: 2000 });
+  assert.deepEqual(readConfig({}), {
+    latencyMs: 0, failureRate: 0, timeoutGraceMs: 30000, lateSuccessMarginMs: 2000,
+    maxAttempts: 3, retryBaseMs: 1000, retryCapMs: 8000, retryMarginMs: 1000,
+  });
+  assert.equal(readConfig({ PAYMENT_MAX_ATTEMPTS: '5' }).maxAttempts, 5);
+  assert.throws(() => readConfig({ PAYMENT_MAX_ATTEMPTS: '0' }), /PAYMENT_MAX_ATTEMPTS/, 'at least one try');
   assert.deepEqual(readConfig({ PAYMENT_LATENCY_MS: '250', PAYMENT_FAILURE_RATE: '0.2' }).failureRate, 0.2);
   assert.equal(readConfig({ PAYMENT_LATENCY_MS: '250' }).latencyMs, 250);
   assert.throws(() => readConfig({ PAYMENT_FAILURE_RATE: '1.5' }), /PAYMENT_FAILURE_RATE/);
@@ -124,14 +129,14 @@ test('bad input -> 400 with every problem listed; missing paymentMethod is rejec
   await assert.rejects(createPayment(pool, {}), /holdId.*userId.*amountCents.*paymentMethod.*idempotencyKey.*deadline/);
 });
 
-test('forced failures: tok_chargeDeclined, unknown card, and PAYMENT_FAILURE_RATE -> payment-failed with a reason', async (t) => {
+test('forced failures: tok_chargeDeclined, unknown card, and PAYMENT_FAILURE_RATE (no retries left) -> payment-failed with a reason', async (t) => {
   if (skipIfNoPg(t)) return;
   const declined = paymentBody({ paymentMethod: 'tok_chargeDeclined' });
   const unknown = paymentBody({ paymentMethod: 'tok_mastercard' });
   const unlucky = paymentBody({ paymentMethod: 'tok_visa' });
   for (const b of [declined, unknown, unlucky]) await createPayment(pool, b);
 
-  await processDue(pool, { failureRate: 1 });
+  await processDue(pool, { failureRate: 1, maxAttempts: 1 });
 
   const reasons = Object.fromEntries((await outboxRows(pool)).map((r) => {
     assertContractEvent(r, 'payment-failed');
@@ -255,4 +260,108 @@ test('get and cancel for a hold with no payment -> 404', async (t) => {
   await rejects(getPayment(pool, '00000000-0000-0000-0000-000000000000'), 404, 'payment_not_found');
   await rejects(getPayment(pool, 'not-a-uuid'), 404, 'payment_not_found');
   await rejects(cancelPayment(pool, '00000000-0000-0000-0000-000000000000'), 404, 'payment_not_found');
+});
+
+// --- Processor retries (gap 1): processor_error is temporary, retried with backoff inside the deadline ---------
+
+/** random() answers in order: < failureRate = processor_error, otherwise success. */
+const answers = (...values) => () => values.shift() ?? 0.99;
+const fast = { failureRate: 0.5, retryBaseMs: 20, retryCapMs: 40, retryMarginMs: 1000, jitter: () => 1 };
+
+test('processor_error then success -> retried, still PROCESSING meanwhile, one payment-succeeded, charged once', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const body = paymentBody();
+  await createPayment(pool, body);
+  const retries = [];
+  const random = answers(0.1, 0.9); // first try errors, second succeeds
+
+  assert.deepEqual(await processDue(pool, { ...fast, random, onRetry: (r) => retries.push(r) }), [], 'not finished: retry scheduled');
+  assert.deepEqual(retries.map((r) => [r.holdId, r.attempt]), [[body.holdId, 1]]);
+  const waiting = await paymentRow(pool, body.holdId);
+  assert.deepEqual([waiting.status, waiting.attempts], ['PROCESSING', 1]);
+  assert.ok(waiting.retry_at, 'next try time is stored in the table, not in memory');
+  assert.deepEqual(await outboxRows(pool), [], 'no event while retrying: the saga just keeps waiting');
+
+  const done = await until(async () => (await processDue(pool, { ...fast, random }))[0]);
+  assert.deepEqual([done.status, done.attempts], ['SUCCEEDED', 2]);
+  const events = await outboxRows(pool);
+  assert.deepEqual(events.map((e) => e.topic), ['payment-succeeded']);
+  assertContractEvent(events[0], 'payment-succeeded');
+});
+
+test('processor_error on every try -> gives up after PAYMENT_MAX_ATTEMPTS with one payment-failed (processor_error)', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const body = paymentBody();
+  await createPayment(pool, body);
+  const retries = [];
+  const cfg = { ...fast, failureRate: 1, maxAttempts: 3, onRetry: (r) => retries.push(r.attempt) };
+
+  const done = await until(async () => (await processDue(pool, cfg))[0]);
+  assert.deepEqual([done.status, done.reason, done.attempts], ['FAILED', 'processor_error', 3]);
+  assert.deepEqual(retries, [1, 2], 'two retries after the first try');
+  const events = await outboxRows(pool);
+  assert.deepEqual(events.map((e) => [e.topic, e.payload.reason]), [['payment-failed', 'processor_error']]);
+  assertContractEvent(events[0], 'payment-failed');
+});
+
+test('backoff grows and is jittered: retry waits are about base, 2x base, ... and spread out by jitter', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const waits = {};
+  for (const [label, jitter] of [['min', () => 0], ['max', () => 1]]) {
+    const body = paymentBody();
+    await createPayment(pool, body);
+    const seen = [];
+    await until(async () => (await processDue(pool, {
+      failureRate: 1, maxAttempts: 3, retryBaseMs: 40, retryCapMs: 1000, retryMarginMs: 0, jitter, onRetry: (r) => seen.push(r.retryInMs),
+    }))[0], 5000, 10);
+    waits[label] = seen;
+  }
+  // Equal jitter: half of base*2^(n-1) fixed, plus a random half -> try 1 waits 20..40ms, try 2 waits 40..80ms.
+  assert.deepEqual(waits, { min: [20, 40], max: [40, 80] });
+});
+
+test('not enough time before the deadline for another try -> fails now instead of racing the saga cancel', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const body = paymentBody({ deadline: new Date(Date.now() + 1500).toISOString() });
+  await createPayment(pool, body);
+  const retries = [];
+  // Next try would land 1000ms from now, but the deadline minus the 1000ms margin is only ~500ms away.
+  const [done] = await processDue(pool, { failureRate: 1, retryBaseMs: 1000, retryCapMs: 1000, retryMarginMs: 1000, jitter: () => 1, onRetry: (r) => retries.push(r) });
+  assert.deepEqual([done.status, done.reason, done.attempts], ['FAILED', 'processor_error', 1]);
+  assert.deepEqual(retries, []);
+});
+
+test('restart while waiting for a retry: the wait is in the table, so a fresh worker retries on time (not early)', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const body = paymentBody();
+  await createPayment(pool, body);
+  const cfg = { failureRate: 0.5, retryBaseMs: 400, retryCapMs: 400, jitter: () => 1 };
+  await processDue(pool, { ...cfg, random: answers(0.1) }); // error -> retry in ~400ms
+  // "Restart": nothing from that worker is kept; every later call only sees the database.
+  assert.deepEqual(await processDue(pool, { ...cfg, random: answers(0.9) }), [], 'never retried before retry_at');
+  await sleep(450);
+  const [done] = await processDue(pool, { ...cfg, random: answers(0.9) });
+  assert.deepEqual([done.status, done.attempts], ['SUCCEEDED', 2]);
+});
+
+test('only processor_error is retried: a declined card fails on the first try', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const body = paymentBody({ paymentMethod: 'tok_chargeDeclined' });
+  await createPayment(pool, body);
+  const retries = [];
+  const [done] = await processDue(pool, { ...fast, failureRate: 1, onRetry: (r) => retries.push(r) });
+  assert.deepEqual([done.status, done.reason, done.attempts], ['FAILED', 'card_declined', 1]);
+  assert.deepEqual(retries, []);
+});
+
+test('saga cancel while a retry is waiting: cancel wins, the retry never runs, no event', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const body = paymentBody();
+  await createPayment(pool, body);
+  await processDue(pool, { ...fast, random: answers(0.1) });
+  const { cancelled, payment } = await cancelPayment(pool, body.holdId);
+  assert.deepEqual([cancelled, payment.status], [true, 'CANCELLED']);
+  await sleep(60);
+  assert.deepEqual(await processDue(pool, { ...fast, random: answers(0.9) }), []);
+  assert.deepEqual(await outboxRows(pool), []);
 });
