@@ -13,7 +13,7 @@ export function buildApp({ pool, paymentUrl, inventoryUrl, config = readConfig({
 
   const outcomes = new client.Counter({
     name: 'saga_outcomes_total',
-    help: 'Bookings the saga finished: confirmed, released_payment_failed, released_payment_timeout, anomaly',
+    help: 'Bookings the saga finished: confirmed, released_payment_failed, released_payment_timeout, released_expired, released_cancelled, anomaly',
     labelNames: ['result'],
     registers: [registry],
   });
@@ -96,5 +96,5 @@ export function buildApp({ pool, paymentUrl, inventoryUrl, config = readConfig({
     },
   };
 
-  return { app, loop, registry, deps };
+  return { app, loop, registry, deps, outcomes };
 }

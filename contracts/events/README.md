@@ -24,7 +24,7 @@ Every message uses this envelope; `payload` is defined per topic in the sibling 
 | `payment-requested` | booking (via outbox), on `POST /bookings/{holdId}/pay` | saga |
 | `payment-succeeded` | payment (via outbox) | saga, notification |
 | `payment-failed` | payment (via outbox) | saga, notification |
-| `inventory-released` | inventory (via outbox) | projector, notification |
+| `inventory-released` | inventory (via outbox) | projector, notification, saga |
 | `booking-confirmed` | saga (via outbox) | projector, notification |
 
 ## Booking flow (who emits what)

@@ -291,3 +291,46 @@ test('woken before the deadline (e.g. a lease ended): never cancels early, sleep
   assert.equal(s.next_attempt_at.getTime(), s.payment_deadline.getTime(), 'next wake-up = the deadline');
   assert.ok(!payment.calls.some((c) => c.endsWith('/cancel')), 'payment never asked to cancel');
 });
+
+// Holds released before any payment (inventory's expiry worker, or the user cancelling).
+const created = (holdId) => ({ holdId, eventId: 'evt-demo-1', userId: 'maya', ticketIds: ['101', '102'], amountCents: 10000, expiresAt: new Date().toISOString() });
+const released = (holdId, reason) => ({ holdId, eventId: 'evt-demo-1', userId: 'maya', ticketIds: ['101', '102'], reason });
+
+test('hold expires without payment: saga_state goes HELD -> RELEASED (EXPIRED); nothing sent, a late Pay is ignored', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const holdId = (await import('node:crypto')).randomUUID();
+  await deliver(pool, 'booking-created', created(holdId));
+  assert.equal(await deliver(pool, 'inventory-released', released(holdId, 'EXPIRED')), RESULTS.RELEASED_EXPIRED);
+  const s = await state(pool, holdId);
+  assert.deepEqual([s.status, s.release_reason, s.next_attempt_at], ['RELEASED', 'EXPIRED', null]);
+  await pass();
+  assert.equal(payment.calls.length + inventory.calls.length, 0, 'the worker has nothing to do');
+  assert.equal((await outboxRows(pool)).length, 0, 'no saga event');
+  assert.equal(await deliver(pool, 'payment-requested', { holdId, eventId: 'evt-demo-1', userId: 'maya', amountCents: 10000, paymentMethod: 'tok_visa', idempotencyKey: 'k' }), 'ignored');
+  assert.equal(await deliver(pool, 'inventory-released', released(holdId, 'EXPIRED')), 'ignored', 'a repeat changes nothing');
+  assert.equal((await state(pool, holdId)).status, 'RELEASED');
+});
+
+test('the release arrives BEFORE booking-created (topics are not ordered): stays RELEASED, never HELD again', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const holdId = (await import('node:crypto')).randomUUID();
+  assert.equal(await deliver(pool, 'inventory-released', released(holdId, 'CANCELLED')), RESULTS.RELEASED_CANCELLED);
+  await deliver(pool, 'booking-created', created(holdId));
+  const s = await state(pool, holdId);
+  assert.deepEqual([s.status, s.release_reason, s.user_id, s.ticket_ids], ['RELEASED', 'CANCELLED', 'maya', ['101', '102']]);
+});
+
+test('a release while the saga handles the payment is left to the saga: it still charges and decides once', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const hold = await startBooking(pool);
+  assert.equal(await deliver(pool, 'inventory-released', released(hold.holdId, 'EXPIRED')), 'ignored', 'unexpected; not acted on');
+  assert.equal((await state(pool, hold.holdId)).status, 'PAYMENT_PENDING');
+  await pass();
+  assert.equal(payment.payments.size, 1, 'charge still sent');
+  await deliver(pool, 'payment-failed', { holdId: hold.holdId, reason: 'card_declined' });
+  const s = await settle(hold.holdId);
+  assert.deepEqual([s.status, s.release_reason], ['RELEASED', 'PAYMENT_FAILED']);
+  // The echo of the saga's own release (reason PAYMENT_FAILED) changes nothing.
+  assert.equal(await deliver(pool, 'inventory-released', released(hold.holdId, 'PAYMENT_FAILED')), 'ignored');
+  assert.equal((await state(pool, hold.holdId)).release_reason, 'PAYMENT_FAILED');
+});
