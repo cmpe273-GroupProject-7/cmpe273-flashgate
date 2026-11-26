@@ -46,7 +46,9 @@ That is 13 kills in about 25 seconds.
 1. Stop the sagas and notification.
 2. Reset their Kafka consumer groups to the **earliest** offset, as if every offset commit had been lost.
 3. Stop inventory and payment, so any real repeated work would fail loudly.
-4. Restart the consumers and compare the database before and after.
+4. Check the reset really happened (messages to replay > 0), restart the consumers, and compare the database before and after.
+
+The script also stops within 30 s if any service fails to start (for example when `npm install` was not run).
 
 ## Results (Nov 26 run)
 
@@ -64,14 +66,16 @@ That is 13 kills in about 25 seconds.
 | Events processed twice by one consumer | 0 ✅ |
 | **Replay:** database unchanged (outbox, payments, notifications, processed events, saga and hold states) | identical ✅ |
 | **Replay:** errors in the consumer logs | 0 ✅ |
-| **Replay:** duplicates skipped | saga 161 + 221, notification 252 ✅ |
+| **Replay:** duplicates skipped (every replayed message) | saga 336 + 399 = 735, notification 485 ✅ |
 
-Outcomes matched the cards exactly: 28 CONFIRMED, 8 PAYMENT_FAILED, 4 PAYMENT_TIMEOUT. All 40 were finished and notified 37 s after the load ended.
+Outcomes matched the cards exactly: 28 CONFIRMED, 8 PAYMENT_FAILED, 4 PAYMENT_TIMEOUT. All 40 were finished and notified 38 s after the load ended.
+
+The local Kafka topics had 3 partitions in this run (grown while testing the partition change), so both saga copies shared the replay. An earlier run on 1-partition topics passed the same checks; there, one saga copy read everything and the other waited as a standby.
 
 ## What we saw, and why it is fine
 
-- **Consumers paused during rebalancing.** For about 15 s after the kills, 20 bookings had no saga row yet: each kill makes Kafka rebalance the consumer group, and `booking-created` waited. No message was lost; the saga processed them all once the group settled.
-- **Processor errors were retried.** The 30% temporary processor errors were retried inside the deadline (11 retries in this run), so every `tok_visa` booking still confirmed.
+- **Consumers paused during rebalancing.** In the 1-partition run, for about 15 s after the kills 20 bookings had no saga row yet: each kill makes Kafka rebalance the consumer group, and `booking-created` waited. No message was lost; the saga processed them all once the group settled.
+- **Processor errors were retried.** The 30% temporary processor errors were retried inside the deadline (7 retries in this run), so every `tok_visa` booking still confirmed. A card can still fail 3 times in a row (about 3% per booking at 30%); it is then released as PAYMENT_FAILED, which the checks accept.
 - **Late events were ignored.** The saga ignored events that arrived after it had already decided, e.g. a `payment-succeeded` after the timeout's cancel-first check had already confirmed. It logged them as `ignored`, with no second action.
 - **Replays changed nothing.** In part 2, every replayed event was skipped by `processed_events` before any handler ran, so the database snapshot stayed identical even with inventory and payment down.
 
