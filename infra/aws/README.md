@@ -3,6 +3,7 @@
 - **Owner:** Thanzeel
 - One EC2 host (m7i-flex.large: 2 vCPU / 8 GB, us-west-2; the account is on the AWS Free plan, which only allows Free Tier types) runs the same compose stack as `npm run up`, plus Caddy for HTTPS.
   Public link: `https://<elastic-ip-with-dashes>.sslip.io` (free Let's Encrypt cert, no domain needed).
+  **Live demo: https://54-190-117-8.sslip.io** (stack `flashgate`, instance `i-0f20183f3ad941c96`).
 - Grafana (read-only): `https://<host>/grafana/`. Prometheus, Redis, Postgres and Kafka are not exposed.
 - Cost: about $2.50/day (m7i-flex.large ~$0.096/h + 30 GB gp3 + public IPv4), drawn from the Free plan credits. Delete the stack after the demo.
 
