@@ -195,7 +195,7 @@ test('a message that always fails goes to <topic>.dlq after maxRetries, and the 
   assert.equal(dlq.got[0].headers['dlq-consumer'], groupId);
   assert.equal(dlq.got[0].headers['dlq-attempts'], '3');
   assert.match(dlq.got[0].headers['dlq-error'], /payment service down/);
-  assert.match(dlq.got[0].headers['dlq-original'], new RegExp(`^${topic}/0/0$`));
+  assert.match(dlq.got[0].headers['dlq-original'], new RegExp(`^${topic}/\\d+/0$`), 'topic/partition/offset');
   assert.ok((await attemptsRow(groupId, bad.eventId)).dlq_at, 'marked as sent to the DLQ');
   assert.deepEqual((await effects()).map((r) => r.note), ['hold-good']);
   const text = await registry.metrics();

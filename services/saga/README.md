@@ -41,6 +41,7 @@ The worker claims rows with a **lease** (`FOR UPDATE SKIP LOCKED`, `next_attempt
 | Saga killed (all copies) | Events wait in Kafka, state in Postgres; after restart it continues | live drill (`kill -9` both copies) |
 | Saga copy dies mid-step | Lease ends, another copy redoes the step (idempotent) | test |
 | Two copies running | Each booking handled by one copy at a time (`SKIP LOCKED`) | test (3 workers, 12 bookings) |
+| Two copies reading Kafka | Topics have 3 partitions (`KAFKA_TOPIC_PARTITIONS`), so both copies read events, not just one; a copy that dies hands its partitions to the other | D2 drill: replay split 276 / 341 between the copies |
 | Charge reached payment but the answer was lost | Retry with the same key returns the same payment: charged once | test |
 | Payment finished but its event was lost | The retry/replay shows the final status; the saga decides from it | test |
 | Woken before the deadline | Never cancels early; sleeps until the deadline | test |

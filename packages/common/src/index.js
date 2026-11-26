@@ -103,6 +103,6 @@ export function createDbMetrics(registry) {
 
 export { signAdmissionToken, verifyAdmissionToken, signTestToken, TokenError, ISSUER } from './admission-token.js';
 export { createPool, withTransaction, DEFAULT_DATABASE_URL } from './db.js';
-export { createKafka, createProducer, createConsumer, validateEnvelope, parseEnvelope, EnvelopeError } from './kafka.js';
+export { createKafka, createProducer, createConsumer, validateEnvelope, parseEnvelope, EnvelopeError, ensureTopics, DEFAULT_PARTITIONS } from './kafka.js';
 export { startWithCleanup } from './shutdown.js';
 export { startIdempotentConsumer, backoffMs } from './consumer.js';
