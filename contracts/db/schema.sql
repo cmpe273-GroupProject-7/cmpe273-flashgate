@@ -124,6 +124,12 @@ CREATE TABLE IF NOT EXISTS payments (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Processor retries (added after v1, additive). A temporary processor_error is retried with backoff inside the
+-- deadline: attempts = processor tries so far, retry_at = when the next try's answer is due (NULL = first try).
+-- Kept in the table, not in memory, so a crash or restart mid-wait still retries on time.
+-- Databases created before this need the ALTER.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0,
+                     ADD COLUMN IF NOT EXISTS retry_at TIMESTAMPTZ;
 
 -- One notification per booking outcome (owner: Sukruti). Claimed before sending, so redeliveries
 -- and two events about the same outcome never message the user twice.

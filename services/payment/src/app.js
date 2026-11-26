@@ -27,6 +27,11 @@ export function buildApp({ pool, config = {}, pollIntervalMs = 100, errorBackoff
     labelNames: ['status', 'reason'],
     registers: [registry],
   });
+  const retries = new client.Counter({
+    name: 'payment_retries_total',
+    help: 'Processor errors retried with backoff inside the deadline (the payment stays PROCESSING)',
+    registers: [registry],
+  });
   const cancels = new client.Counter({
     name: 'payment_cancels_total',
     help: 'Cancel requests (saga timeout): cancelled = still processing, too_late = already finished',
@@ -96,7 +101,13 @@ export function buildApp({ pool, config = {}, pollIntervalMs = 100, errorBackoff
   async function tick() {
     let delay = pollIntervalMs;
     try {
-      const done = await processDue(pool, { ...config, random, batchSize });
+      const done = await processDue(pool, {
+        ...config, random, batchSize,
+        onRetry: (r) => {
+          retries.inc();
+          log(SERVICE, 'warn', 'processor error, will retry', r);
+        },
+      });
       for (const p of done) {
         completed.inc({ status: p.status, reason: p.reason ?? '' });
         duration.observe(p.ageMs / 1000);
