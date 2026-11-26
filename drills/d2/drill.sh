@@ -43,7 +43,11 @@ start outbox-publisher 3009
 start saga 3006 $SAGA_ENV
 start saga 3016 $SAGA_ENV
 start notification 3008
-sleep 7
+# Fail fast if a service didn't come up (e.g. `npm install` not run), instead of waiting for bookings that never move.
+healthy() { for p in 3004 3005 3006 3007 3008 3009 3016; do curl -sf "localhost:$p/healthz" >/dev/null || return 1; done; }
+for i in $(seq 1 30); do healthy && break; sleep 1; done
+healthy || { echo "a service did not start; see the logs in $L"; grep -l 'Error' "$L"/*.log; exit 1; }
+sleep 3 # consumers join their groups
 SOLD0=$(q "select count(*) from tickets where event_id='evt-demo-1' and status='SOLD'")
 FREE=$(q "select count(*) from tickets where event_id='evt-demo-1' and status='AVAILABLE'")
 [ "$FREE" -ge 80 ] || { echo "only $FREE free seats on evt-demo-1, need 80"; exit 1; }
@@ -119,15 +123,23 @@ for p in 3006 3016; do stop TERM saga $p; done; stop TERM notification 3008
 stop TERM inventory 3005; stop TERM payment 3007   # any real redo would now fail loudly
 sleep 3
 kg() { docker exec $KAFKA /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 "$@" 2>&1; }
-for g in saga notification; do # the reset only works on an empty group; members leave within the session timeout
-  for i in $(seq 1 30); do kg --group $g --reset-offsets --to-earliest --all-topics --execute | grep -q 'NEW-OFFSET' && break; sleep 2; done
-  [ "$i" = 30 ] && { echo "could not reset consumer group $g"; exit 1; }
-  echo "  reset group $g to earliest"
+lag() { kg --describe --group "$1" | awk '$6 ~ /^[0-9]+$/ {s += $6} END {print s + 0}'; }
+# The reset only works on an empty group; stopped members leave within the session timeout. While the group is
+# still active the tool prints "Error: ..." AND the NEW-OFFSET header, so check for the error, not the header.
+for g in saga notification; do
+  ok=no
+  for i in $(seq 1 30); do
+    out=$(kg --group $g --reset-offsets --to-earliest --all-topics --execute)
+    if ! grep -q '^Error' <<<"$out" && grep -q 'NEW-OFFSET' <<<"$out"; then ok=yes; break; fi
+    sleep 2
+  done
+  [ $ok = yes ] || { echo "could not reset consumer group $g: $out"; exit 1; }
+  [ "$(lag $g)" -gt 0 ] || { echo "reset of group $g left no messages to replay"; exit 1; }
+  echo "  reset group $g to earliest: $(lag $g) messages to replay"
 done
 BEFORE=$(snapshot); echo "  before: $BEFORE"
 for f in "$L"/saga-*.log "$L"/notification-*.log; do : > "$f"; done   # only count errors from the replay
 start saga 3006 $SAGA_ENV; start saga 3016 $SAGA_ENV; start notification 3008
-lag() { kg --describe --group "$1" | awk '$6 ~ /^[0-9]+$/ {s += $6} END {print s + 0}'; }
 for i in $(seq 1 120); do
   sleep 1
   [ $i -gt 10 ] && [ "$(lag saga)" = 0 ] && [ "$(lag notification)" = 0 ] && { echo "  replay caught up after ${i}s"; break; }
