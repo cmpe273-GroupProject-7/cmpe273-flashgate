@@ -1,0 +1,16 @@
+# Public edge on AWS: TLS (Let's Encrypt, automatic) in front of the NGINX edge proxy.
+# SITE_ADDRESS is <public-ip-with-dashes>.sslip.io unless the host's .env sets CUSTOM_DOMAIN (deploy.sh).
+{$SITE_ADDRESS} {
+	# Grafana is served from its sub path (GF_SERVER_SERVE_FROM_SUB_PATH), so the prefix is kept.
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+
+	# Everything else (React app, /queue incl. SSE, /bookings, /events) goes through the edge proxy.
+	# flush_interval -1 streams responses immediately, which Server-Sent Events need.
+	handle {
+		reverse_proxy proxy:8080 {
+			flush_interval -1
+		}
+	}
+}

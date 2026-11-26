@@ -1,0 +1,202 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  FlashGate live demo (issue #70): one EC2 host running the docker compose stack behind Caddy (HTTPS),
+  a deploy bucket for release bundles, and a GitHub OIDC role so CI can deploy without stored AWS keys.
+  Deploy: infra/aws/README.md. Tear down: delete the stack (empty the bucket first).
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.large
+    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge]
+    Description: 8 GB (t3.large) runs the whole stack; t3.xlarge for load tests against the cloud.
+  VolumeSize:
+    Type: Number
+    Default: 30
+    Description: Root disk in GB (images, Postgres, Kafka, build cache).
+  GitHubRepo:
+    Type: String
+    Default: cmpe273-GroupProject-7/cmpe273-flashgate
+    Description: owner/name allowed to assume the deploy role (case-sensitive, as in the OIDC sub claim).
+  GitHubBranch:
+    Type: String
+    Default: main
+  ExistingOidcProviderArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Leave empty to create the GitHub OIDC provider. An account can have only one, so if
+      token.actions.githubusercontent.com already exists, paste its ARN here.
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  CreateOidcProvider: !Equals [!Ref ExistingOidcProviderArn, '']
+
+Resources:
+  # --- network: own VPC so the stack does not depend on a default VPC existing ---
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.73.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: flashgate }]
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: flashgate }]
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref InternetGateway }
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.73.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: flashgate-public }]
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: flashgate }]
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties: { RouteTableId: !Ref RouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref InternetGateway }
+  SubnetRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicSubnet, RouteTableId: !Ref RouteTable }
+
+  # Only HTTP (ACME challenge + redirect) and HTTPS are public. No SSH: shell access is SSM Session Manager.
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: FlashGate public web (Caddy)
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP redirect + ACME }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS }
+      Tags: [{ Key: Name, Value: flashgate-web }]
+
+  # --- release bundles (git archive of a commit), uploaded by CI, pulled by the host ---
+  DeployBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub flashgate-deploy-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      LifecycleConfiguration:
+        Rules: [{ Id: expire-old-releases, Status: Enabled, Prefix: releases/, ExpirationInDays: 14 }]
+
+  # --- the host ---
+  HostRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub flashgate-host-${AWS::Region}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore]
+      Policies:
+        - PolicyName: read-releases
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - { Effect: Allow, Action: s3:GetObject, Resource: !Sub '${DeployBucket.Arn}/releases/*' }
+  HostProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref HostRole] }
+
+  Host:
+    Type: AWS::EC2::Instance
+    DependsOn: DefaultRoute
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref WebSecurityGroup]
+      IamInstanceProfile: !Ref HostProfile
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: !Ref VolumeSize, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags: [{ Key: Name, Value: flashgate }]
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          # Bootstrap only: Docker + Compose + swap. The app arrives with the first release (infra/aws/release.sh).
+          set -euxo pipefail
+          dnf install -y docker
+          systemctl enable --now docker
+          mkdir -p /usr/local/lib/docker/cli-plugins
+          curl -fsSL https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64 \
+            -o /usr/local/lib/docker/cli-plugins/docker-compose
+          curl -fsSL https://github.com/docker/buildx/releases/download/v0.17.1/buildx-v0.17.1.linux-amd64 \
+            -o /usr/local/lib/docker/cli-plugins/docker-buildx
+          chmod +x /usr/local/lib/docker/cli-plugins/*
+          # Swap absorbs the parallel npm installs of a full image build.
+          fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+          echo '/swapfile none swap sw 0 0' >> /etc/fstab
+          # Kafka and the proxy want more file handles than the default.
+          echo 'fs.file-max = 1048576' > /etc/sysctl.d/90-flashgate.conf && sysctl --system
+          mkdir -p /opt/flashgate/releases /opt/flashgate/shared
+          touch /opt/flashgate/.bootstrapped
+
+  HostIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Host
+      Tags: [{ Key: Name, Value: flashgate }]
+
+  # --- CI: GitHub Actions assumes this role with OIDC (no long-lived keys) ---
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateOidcProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      ThumbprintList: [6938fd4d98bab03faadb97b34396831e3780aea1]
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: flashgate-github-deploy
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [CreateOidcProvider, !Ref GitHubOidcProvider, !Ref ExistingOidcProviderArn]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/${GitHubBranch}
+      Policies:
+        - PolicyName: deploy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - { Effect: Allow, Action: s3:PutObject, Resource: !Sub '${DeployBucket.Arn}/releases/*' }
+              - { Effect: Allow, Action: ec2:DescribeInstances, Resource: '*' }
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript
+                  - !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Host}
+              - { Effect: Allow, Action: [ssm:GetCommandInvocation, ssm:ListCommandInvocations], Resource: '*' }
+
+Outputs:
+  PublicIp:
+    Value: !Ref HostIp
+    Description: App URL is https://<this IP with dots as dashes>.sslip.io (release.sh prints it).
+  InstanceId:
+    Value: !Ref Host
+  DeployBucket:
+    Value: !Ref DeployBucket
+  GitHubDeployRoleArn:
+    Value: !GetAtt GitHubDeployRole.Arn

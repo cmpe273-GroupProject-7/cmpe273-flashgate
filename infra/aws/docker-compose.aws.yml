@@ -1,0 +1,59 @@
+# Production override for the AWS host (issue #72). Layered on top of the dev stack:
+#   docker compose -p flashgate --env-file /opt/flashgate/shared/.env \
+#     -f infra/docker-compose.yml -f infra/aws/docker-compose.aws.yml up -d --build
+# Differences from dev: Caddy is the only thing with public ports (80/443, automatic HTTPS), every other
+# host port is removed, secrets come from the host's .env (generated once by deploy.sh), Grafana is
+# read-only for anonymous viewers and served at /grafana, Postgres keeps its data in a named volume, and
+# every container restarts with the host. Paths are relative to infra/ (the first compose file).
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    <<: *restart
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set by infra/aws/deploy.sh}
+    volumes:
+      - ./aws/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [proxy, grafana]
+
+  redis:      { <<: *restart, ports: !reset [] }
+  kafka:      { <<: *restart, ports: !reset [] }
+  prometheus: { <<: *restart, ports: !reset [] }
+  postgres:
+    <<: *restart
+    ports: !reset []
+    volumes:
+      - ../contracts/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - pgdata:/var/lib/postgresql/data
+
+  grafana:
+    <<: *restart
+    ports: !reset []
+    environment:
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set by infra/aws/deploy.sh}
+      GF_SERVER_ROOT_URL: https://${SITE_ADDRESS}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+
+  proxy:            { ports: !reset [] }
+  admission:        { ports: !reset [] }
+  gateway:          { ports: !reset [] }
+  booking:          { ports: !reset [] }
+  inventory:        { ports: !reset [] }
+  saga:             { ports: !reset [] }
+  payment:          { ports: !reset [] }
+  notification:     { ports: !reset [] }
+  outbox-publisher: { ports: !reset [] }
+  query:            { ports: !reset [] }
+  projector:        { ports: !reset [] }
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

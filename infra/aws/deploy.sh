@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Runs ON the AWS host (as root, through SSM; see release.sh). Builds and (re)starts the stack from the
+# release folder this script lives in, then points /opt/flashgate/current at it.
+set -euo pipefail
+
+RELEASE=$(cd "$(dirname "$0")/../.." && pwd)
+SHARED=/opt/flashgate/shared
+ENV_FILE=$SHARED/.env
+mkdir -p "$SHARED"
+
+# Secrets are generated once on the host and never leave it (not in git, not in CI).
+if [ ! -f "$ENV_FILE" ]; then
+  umask 077
+  {
+    echo "ADMISSION_SECRET=$(openssl rand -hex 32)"
+    echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 12)"
+  } > "$ENV_FILE"
+fi
+
+# Public address: CUSTOM_DOMAIN from .env if set (its DNS must point at the Elastic IP), else <ip>.sslip.io.
+CUSTOM_DOMAIN=$(sed -n 's/^CUSTOM_DOMAIN=//p' "$ENV_FILE")
+if [ -n "$CUSTOM_DOMAIN" ]; then
+  SITE_ADDRESS=$CUSTOM_DOMAIN
+else
+  IMDS_TOKEN=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+  PUBLIC_IP=$(curl -fsS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4)
+  SITE_ADDRESS="${PUBLIC_IP//./-}.sslip.io"
+fi
+sed -i '/^SITE_ADDRESS=/d' "$ENV_FILE"
+echo "SITE_ADDRESS=$SITE_ADDRESS" >> "$ENV_FILE"
+
+dc() {
+  docker compose -p flashgate --env-file "$ENV_FILE" \
+    -f "$RELEASE/infra/docker-compose.yml" -f "$RELEASE/infra/aws/docker-compose.aws.yml" "$@"
+}
+
+echo "== building $(basename "$RELEASE")"
+dc build --quiet
+echo "== starting"
+dc up -d --remove-orphans
+ln -sfn "$RELEASE" /opt/flashgate/current
+
+echo "== waiting for https://$SITE_ADDRESS"
+ok=
+for _ in $(seq 1 60); do
+  if curl -fsS --max-time 5 --resolve "$SITE_ADDRESS:443:127.0.0.1" "https://$SITE_ADDRESS/healthz" >/dev/null 2>&1 \
+     && curl -fsS --max-time 5 --resolve "$SITE_ADDRESS:443:127.0.0.1" "https://$SITE_ADDRESS/events" >/dev/null 2>&1; then
+    ok=1; break
+  fi
+  sleep 5
+done
+dc ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
+
+# Keep the three newest releases and drop dangling images so the disk does not fill up across deploys.
+ls -1dt /opt/flashgate/releases/*/ 2>/dev/null | tail -n +4 | xargs -r rm -rf
+docker image prune -f >/dev/null
+docker builder prune -f --filter until=72h >/dev/null
+
+if [ -z "$ok" ]; then
+  echo "!! https://$SITE_ADDRESS did not answer /healthz and /events within 5 minutes" >&2
+  dc logs --tail 30 caddy proxy query >&2 || true
+  exit 1
+fi
+echo "== live at https://$SITE_ADDRESS (Grafana: https://$SITE_ADDRESS/grafana/)"
