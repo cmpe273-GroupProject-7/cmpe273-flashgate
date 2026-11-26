@@ -11,11 +11,14 @@ export AWS_REGION=$REGION AWS_PAGER=""
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 BUCKET=${DEPLOY_BUCKET:-flashgate-deploy-$ACCOUNT-$REGION}
 SHA=$(git rev-parse --short=12 "$REF")
+# A temp dir the AWS CLI can open: on Git Bash /tmp is not a path aws.exe understands, so use a Windows path there.
 TMP=$(mktemp -d)
+command -v cygpath >/dev/null && TMP=$(cygpath -m "$TMP")
 trap 'rm -rf "$TMP"' EXIT
 
 echo "== uploading $SHA to s3://$BUCKET/releases/"
-git archive --format=tar.gz -o "$TMP/$SHA.tgz" "$SHA"
+# autocrlf=false: Git for Windows would otherwise ship CRLF scripts the Linux host cannot run.
+git -c core.autocrlf=false archive --format=tar.gz -o "$TMP/$SHA.tgz" "$SHA"
 aws s3 cp --only-show-errors "$TMP/$SHA.tgz" "s3://$BUCKET/releases/$SHA.tgz"
 
 INSTANCE=$(aws ec2 describe-instances \

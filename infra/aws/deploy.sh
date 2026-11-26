@@ -34,6 +34,9 @@ dc() {
     -f "$RELEASE/infra/docker-compose.yml" -f "$RELEASE/infra/aws/docker-compose.aws.yml" "$@"
 }
 
+# Quiet pulls/builds: SSM keeps only ~24 KB of output, which progress bars would fill before the result line.
+echo "== pulling"
+dc pull --quiet --ignore-buildable
 echo "== building $(basename "$RELEASE")"
 dc build --quiet
 echo "== starting"
