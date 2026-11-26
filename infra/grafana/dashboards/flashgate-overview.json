@@ -1,7 +1,7 @@
 {
   "uid": "flashgate-overview",
   "title": "FlashGate overview",
-  "description": "Waiting room (queue depth, admission rate, in-flight) and service health. Provisioned from infra/grafana/dashboards; T8 extends it.",
+  "description": "Waiting room (queue depth, admission rate, in-flight) and service health. Provisioned from infra/grafana/dashboards; the T8 sale dashboard (backpressure, oversell, saga outcomes) is linked at the top.",
   "tags": [
     "flashgate"
   ],
@@ -15,6 +15,18 @@
   },
   "schemaVersion": 39,
   "version": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "flashgate"
+      ],
+      "asDropdown": false,
+      "title": "FlashGate",
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
   "templating": {
     "list": [
       {

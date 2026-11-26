@@ -1,0 +1,22 @@
+# Read-only Postgres for the "FlashGate sale" dashboard's oversell and inventory panels (T8).
+# Logs in as grafana_ro, which can only SELECT the aggregate views in the `grafana` schema
+# (infra/postgres/grafana-readonly.sql, created by the grafana-db-init compose service).
+apiVersion: 1
+datasources:
+  - name: Postgres (read-only)
+    uid: postgres # dashboards in infra/grafana/dashboards reference this uid
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: grafana_ro
+    isDefault: false
+    editable: false
+    jsonData:
+      database: flashgate
+      sslmode: disable
+      postgresVersion: 1600
+      maxOpenConns: 2
+      maxIdleConns: 2
+      timeInterval: 5s
+    secureJsonData:
+      password: $GRAFANA_DB_PASSWORD

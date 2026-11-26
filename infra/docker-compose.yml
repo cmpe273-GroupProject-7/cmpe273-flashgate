@@ -63,10 +63,32 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/flashgate-overview.json
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-grafana-readonly-dev} # read by provisioning/datasources/postgres.yml
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
-    depends_on: [prometheus]
+    depends_on: [prometheus, grafana-db-init]
+
+  # One-shot: (re)creates Grafana's read-only Postgres role and the aggregate views it may read (T8), then exits.
+  # Runs on every `up`, so databases created before T8 (e.g. the AWS volume) get them too.
+  grafana-db-init:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGUSER: flashgate
+      PGPASSWORD: flashgate
+      PGDATABASE: flashgate
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-grafana-readonly-dev}
+    volumes:
+      - ./postgres/grafana-readonly.sql:/grafana-readonly.sql:ro
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        until pg_isready -q && psql -tAc "SELECT 1 FROM pg_tables WHERE tablename = 'saga_state'" | grep -q 1;
+        do sleep 1; done;
+        psql -q -v ON_ERROR_STOP=1 -v grafana_password="$$GRAFANA_DB_PASSWORD" -f /grafana-readonly.sql
+    depends_on: [postgres]
 
   # --- app services (one image recipe, SERVICE build arg) ---
   # Edge proxy: the public entry point (http://localhost:8080). See nginx/nginx.conf.
