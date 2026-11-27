@@ -80,54 +80,150 @@ Current idle measurements:
 
 These idle measurements are not full-load results.
 
-## 6. Full Load Test — Pending
+## Verified Scaling Results — November 26, 2026
 
-The required 5,000–20,000-VU full-flow load test has
-not been performed.
+Dedicated test event: `evt-u8-load-10k` (10,000 tickets).
 
-Before running it:
-1. Complete Saga and X5 integration.
-2. Confirm a single purchase reaches CONFIRMED.
-3. Increase load gradually based on machine capacity.
-4. Record throughput, p95 latency, failure rate, and queue depth.
-5. Run U7 post-load verification.
-6. Capture Grafana screenshots.
+All tests ran locally on macOS against the complete
+queue → admission → reservation → mock payment → confirmation flow.
 
-## 7. Final Load-Test Results — Pending
+| VUs | Confirmed | App failures | Purchases/sec | Reserve p95 | Payment p95 |
+| --- | --- | --- | --- | --- | --- |
+| 100 | 100/100 | 0 | 9.00 | 63.92 ms | 16.49 ms |
+| 200 (lease release enabled) | 200/200 | 0 | 9.41 | 83.12 ms | 15.21 ms |
+| 500 | 500/500 | 0 | 9.90 | 44.95 ms | 16.58 ms |
+| 1,000 | 1,000/1,000 | 0 | 9.93 | 40.57 ms | 16.11 ms |
+| 5,000 | 5,000/5,000 | 0 | 9.98 | 35.81 ms | 15.13 ms |
 
-The following measurements will be recorded after the
-complete purchase workflow is operational.
+The initial 200-VU run without lease release confirmed
+only 99/200 purchases; 101 users timed out waiting for
+admission because the 200-user in-flight lease cap was reached.
 
-| Metric | Result |
+For later runs, the k6 script explicitly called the internal
+`POST /admission/release` endpoint after confirmation.
+This is a local testing helper, not a production-side
+lease lifecycle implementation.
+
+After the 1,000-VU test, PostgreSQL showed:
+
+- 1,900 SOLD tickets
+- 8,100 AVAILABLE tickets
+- 1,900 CONFIRMED holds
+- No overselling detected
+- 0 active admission leases
+- 0 waiting users
+
+U7 verification passed, including FIFO join-sequence
+verification across 2,001 recorded admissions.
+
+The configured admission rate was 10 users/second.
+These throughput measurements do not establish the
+maximum capacity of the downstream services.
+
+## 6. Full Load Test — November 26, 2026
+
+A full end-to-end flash-sale load test was completed using
+5,000 k6 virtual users against `evt-u8-load-10k`.
+
+The workflow covered queue join, admission, ticket reservation,
+mock payment submission, booking confirmation, and explicit
+admission-lease release.
+
+Configuration:
+
+- Virtual users: 5,000
+- Scenario: one iteration per virtual user
+- Admission timeout: 900 seconds
+- Payment confirmation timeout: 30 seconds
+- Configured admission rate: 10 users/second
+- Maximum in-flight admission leases: 200
+- Prometheus scrape interval: 5 seconds
+- Local k6 admission-lease release: enabled
+
+All 5,000 iterations completed successfully in 8 minutes
+20.8 seconds, with no interrupted iterations.
+
+Both k6 thresholds passed:
+
+- `flash_confirmed`: 5,000 (threshold >= 5,000)
+- `flash_failed`: 0 (threshold == 0)
+
+All 20,000 k6 checks passed, including lease-release checks.
+
+## 7. Final Load-Test Results
+
+| Metric | Verified result |
 | --- | --- |
-| Test date | TBD |
-| Event ID | TBD |
-| Virtual users | TBD |
-| Completed iterations | TBD |
-| Confirmed purchases | TBD |
-| Application failures | TBD |
-| HTTP failure rate | TBD |
-| Successful purchases per second | TBD |
-| Reservation latency p95 | TBD |
-| Payment submission latency p95 | TBD |
-| Queue depth peak | TBD |
-| Configured admission rate | TBD |
-| Actual admission throughput | TBD |
-| Booking DB latency p95 | TBD |
-| Inventory oversell verification | TBD |
-| FIFO admission verification | TBD |
-| Grafana screenshots | Pending |
+| Test date | November 26, 2026 |
+| Event ID | `evt-u8-load-10k` |
+| Virtual users | 5,000 |
+| Completed iterations | 5,000 |
+| Confirmed purchases | 5,000/5,000 |
+| Application failures | 0 |
+| HTTP failure rate | 0% (0/1,267,013 requests) |
+| Successful purchases per second | 9.983 |
+| Reservation latency p95 | 35.81 ms |
+| Payment submission latency p95 | 15.13 ms |
+| Overall HTTP latency p95 | 50.62 ms |
+| Total HTTP requests | 1,267,013 |
+| Total test duration | 8m 20.8s |
+| Queue depth peak | Approximately 5,000 (Grafana screenshot) |
+| Configured admission rate | 10 users/second |
+| Actual admission throughput | Approximately 10 users/second during load |
+| Booking DB latency p95 | Approximately 9–10 ms after stabilization (Grafana) |
+| Final SOLD tickets | 6,900 |
+| Final AVAILABLE tickets | 3,100 |
+| Final CONFIRMED holds | 6,900 |
+| Active admission leases after test | 0 |
+| Users waiting after test | 0 |
+| Inventory oversell verification | PASS |
+| FIFO admission verification | PASS (7,001 admission records) |
+| Grafana evidence | `docs/screenshots/u8-5000-users-grafana.png` |
 
-These fields must be populated from actual k6,
-Prometheus, Grafana, and U7 verification results.
+The final inventory values include 1,900 confirmed purchases
+from the earlier scaling tests and 5,000 purchases from this run.
 
-## 8. Current Conclusion
+Post-load verification was completed with
+`npm run verify:load`. Both event inventory checks and the
+dedicated event FIFO join-sequence check passed.
 
-The queue, admission, reservation, payment submission,
-and outbox publishing stages have been tested successfully.
+### Grafana Monitoring Evidence
 
-End-to-end booking confirmation is currently blocked by
-incomplete Saga integration.
+![Grafana monitoring during the 5,000-user load test](screenshots/u8-5000-users-grafana.png)
 
-The final U8 performance results and capacity conclusions
-will be added after the full-flow load test.
+The dashboard shows the queue growing toward 5,000 waiting users
+and draining to zero while admission remains near 10 users/second.
+Booking database latency is also visible during the test.
+
+### Testing Limitations
+
+- Payments were mocked; these results do not measure a real
+  external payment provider.
+- The k6 script explicitly calls the internal
+  `POST /admission/release` endpoint after confirmation.
+  This is a local testing helper, not a production-side
+  lease lifecycle implementation.
+- Without that helper, the earlier 200-VU run reached the
+  in-flight lease limit, and 101 users timed out.
+- k6 warned that the workload generated more than 100,000
+  unique metric time series. High-cardinality metric tags
+  should be addressed before substantially larger tests.
+- Throughput is limited by the configured admission rate;
+  this test does not establish maximum downstream capacity.
+- The tested scale was 5,000 VUs, the lower end of the
+  5,000–20,000-VU target range.
+
+## 8. Final Conclusion
+
+The complete local FlashGate purchase workflow successfully
+handled 5,000 virtual users with 5,000 confirmed purchases,
+zero application failures, and zero HTTP request failures.
+
+The waiting room maintained controlled admission at approximately
+10 users/second. PostgreSQL inventory checks, Redis queue and
+lease checks, and U7 FIFO verification all passed.
+
+This demonstrates a successful controlled-admission flash-sale
+test under the documented local environment, mock-payment
+configuration, and explicit k6 admission-lease release helper.
+It does not prove production readiness or maximum system capacity.

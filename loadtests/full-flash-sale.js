@@ -4,6 +4,7 @@ import { Counter, Trend } from 'k6/metrics';
 
 const INGRESS_URL = (__ENV.INGRESS_URL || 'http://localhost:3001').replace(/\/$/, '');
 const GATEWAY_URL = (__ENV.GATEWAY_URL || 'http://localhost:3003').replace(/\/$/, '');
+const ADMISSION_URL = (__ENV.ADMISSION_URL || '').replace(/\/$/, '');
 const EVENT_ID = __ENV.EVENT_ID || 'evt-demo-1';
 const VUS = Number(__ENV.VUS || 1);
 const POLL_SECONDS = Number(__ENV.POLL_SECONDS || 1);
@@ -156,6 +157,18 @@ export default function () {
 
     if (state === 'CONFIRMED') {
       confirmed.add(1);
+
+      // Local U8 test helper: free the admission slot after checkout.
+      // Production lease release must be handled by backend services.
+      if (ADMISSION_URL) {
+        const release = http.post(
+          `${ADMISSION_URL}/admission/release`,
+          JSON.stringify({ eventId: EVENT_ID, queueToken }),
+          { headers }
+        );
+        check(release, { 'admission lease released': r => r.status === 200 && r.json('released') === true });
+      }
+
       return;
     }
 
