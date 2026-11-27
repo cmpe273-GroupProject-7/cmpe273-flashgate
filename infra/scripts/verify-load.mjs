@@ -70,7 +70,27 @@ try {
       const secret = process.env.ADMISSION_SECRET
       if (!secret) throw new Error('ADMISSION_SECRET is required')
 
-      const claims = verifyAdmissionToken(token, { secret })
+      // Verify historical admission tokens at their original issue time.
+      // Signature verification remains enabled; Gateway behavior is unchanged.
+      const parts = token.split('.')
+      if (parts.length !== 3) {
+        throw new Error(`Malformed token at position ${i + 1}`)
+      }
+
+      const historicalClaims = JSON.parse(
+        Buffer.from(parts[1], 'base64url').toString('utf8')
+      )
+
+      if (!Number.isSafeInteger(historicalClaims.iat) ||
+          !Number.isSafeInteger(historicalClaims.exp) ||
+          historicalClaims.exp <= historicalClaims.iat) {
+        throw new Error(`Invalid token timestamps at position ${i + 1}`)
+      }
+
+      const claims = verifyAdmissionToken(token, {
+        secret,
+        now: historicalClaims.iat * 1000
+      })
       if (claims.qt !== order[i] || claims.eid !== eventId ||
           !Number.isSafeInteger(claims.seq) || claims.seq < 1) {
         throw new Error(`Invalid token claims at position ${i + 1}`)
