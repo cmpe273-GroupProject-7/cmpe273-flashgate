@@ -12,6 +12,7 @@ function normalizeEvents(data) {
 
 export default function App() {
   const [events, setEvents] = useState([])
+  const [page, setPage] = useState('home')
   const [loading, setLoading] = useState(true)
   const [eventsError, setEventsError] = useState('')
   const [eventId, setEventId] = useState('')
@@ -75,16 +76,35 @@ export default function App() {
     setQueueToken('')
     setAdmissionToken('')
     setHoldId('')
+    setPage('events')
+  }
+
+  function handleBrowseEvents() {
+    setPage('events')
+  }
+
+  function handleGoHome() {
+    setPage('home')
   }
 
   return (
     <main className="app-shell">
       <header className="site-header">
-        <div className="brand">
+        <button
+          type="button"
+          className="brand brand-button"
+          onClick={handleGoHome}
+        >
           <span className="brand-mark">F</span>
           <span>FlashGate</span>
-        </div>
-        <span className="header-label">Fair access. Real-time queues.</span>
+        </button>
+
+        <nav className="header-nav" aria-label="Main navigation">
+          <span className="header-label">Fair access. Real-time queues.</span>
+          <button type="button" onClick={handleBrowseEvents}>
+            Browse Events
+          </button>
+        </nav>
       </header>
 
       {holdId ? (
@@ -109,16 +129,74 @@ export default function App() {
         />
       ) : (
         <>
-          <section className="intro">
+          {page === 'home' && (
+            <section className="intro">
             <p className="eyebrow">WELCOME TO FLASHGATE</p>
             <h1>Your next event starts here.</h1>
             <p>
               Browse available events and join a fair, real-time
               waiting room when you're ready.
             </p>
-          </section>
+            <div className="hero-actions">
+                <button type="button" onClick={handleBrowseEvents}>
+                  Browse Events
+                </button>
+              </div>
+            </section>
+          )}
 
-          <section className="events-section">
+          {page === 'home' && (
+            <section className="landing-stats" aria-labelledby="landing-stats-title">
+              <p className="eyebrow">EXPLORE FLASHGATE</p>
+              <h2 id="landing-stats-title">Events on FlashGate</h2>
+
+              {loading ? (
+                <p role="status">Loading events...</p>
+              ) : eventsError ? (
+                <p role="status">Event statistics are currently unavailable.</p>
+              ) : (
+                <div className="stat-card">
+                  <strong>{events.length}</strong>
+                  <span>Listed events</span>
+                </div>
+              )}
+
+              <button type="button" onClick={handleBrowseEvents}>
+                Explore Events
+              </button>
+            </section>
+          )}
+
+          {page === 'home' && (
+            <section className="how-it-works" aria-labelledby="how-it-works-title">
+              <p className="eyebrow">SIMPLE AND FAIR</p>
+              <h2 id="how-it-works-title">How It Works</h2>
+              <div className="steps-grid">
+                <article className="step-card">
+                  <span className="step-number">01</span>
+                  <h3>Join the Queue</h3>
+                  <p>Choose an event and enter the virtual waiting room.</p>
+                </article>
+                <article className="step-card">
+                  <span className="step-number">02</span>
+                  <h3>Get Admitted</h3>
+                  <p>Wait for your turn as FlashGate controls admission.</p>
+                </article>
+                <article className="step-card">
+                  <span className="step-number">03</span>
+                  <h3>Reserve Tickets</h3>
+                  <p>Reserve available tickets when you are admitted.</p>
+                </article>
+                <article className="step-card">
+                  <span className="step-number">04</span>
+                  <h3>Complete Payment</h3>
+                  <p>Submit your payment and check your booking status.</p>
+                </article>
+              </div>
+            </section>
+          )}
+
+          {page === "events" && <section className="events-section">
             <h2>Events</h2>
 
             {loading && <p>Loading events...</p>}
@@ -157,9 +235,9 @@ export default function App() {
                 )
               })}
             </div>
-          </section>
+          </section>}
 
-          <section className="join-section">
+          {page === "events" && <section className="join-section">
             <h2>Join the waiting room</h2>
             <p>Enter your event ID and user ID to get started.</p>
 
@@ -194,7 +272,7 @@ export default function App() {
                 {joining ? 'Joining...' : 'Join waiting room'}
               </button>
             </form>
-          </section>
+          </section>}
         </>
       )}
 
