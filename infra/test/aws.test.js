@@ -48,6 +48,8 @@ test('CloudFormation opens only 80 and 443 and the deploy role is limited to the
   const cfn = read(INFRA, 'aws', 'cloudformation.yaml');
   const ports = [...cfn.matchAll(/FromPort: (\d+)/g)].map((m) => m[1]);
   assert.deepEqual(ports, ['80', '443']);
-  assert.match(cfn, /:sub: !Sub repo:\$\{GitHubRepo\}:ref:refs\/heads\/\$\{GitHubBranch\}/);
+  // GitHub's sub claim carries the owner and repo ids (repo:<owner>@<id>/<name>@<id>:ref:...), see #94.
+  assert.match(cfn, /:sub:\n\s+- !Sub repo:\$\{GitHubRepo\}:ref:refs\/heads\/\$\{GitHubBranch\}\n\s+- !Sub repo:\$\{GitHubRepoWithIds\}:ref:refs\/heads\/\$\{GitHubBranch\}/);
+  assert.match(cfn, /Default: cmpe273-GroupProject-7@325491536\/cmpe273-flashgate@1435145709/);
   assert.match(cfn, /Key: Name, Value: flashgate \}\]\n\s+UserData/, 'release.sh finds the host by Name=flashgate');
 });

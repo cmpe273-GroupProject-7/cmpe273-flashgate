@@ -43,6 +43,12 @@ bash infra/aws/release.sh
 
 After that, every merge to `main` that passes CI deploys itself.
 
+**If the Deploy workflow fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity`:** the role's trust
+policy does not match the token's `sub` claim. The workflow's first step prints the claims. GitHub writes the repo with
+its ids (`repo:cmpe273-GroupProject-7@325491536/cmpe273-flashgate@1435145709:ref:refs/heads/main`), and the template
+accepts that form since #94. To apply a template change, re-run the same `aws cloudformation deploy` as in step 2.
+Parameters you don't pass keep their current values, and only the role changes; the host and its data are untouched.
+
 ## Day to day
 
 - **Shell on the host:** `aws ssm start-session --target <InstanceId>` (needs the Session Manager plugin), or
