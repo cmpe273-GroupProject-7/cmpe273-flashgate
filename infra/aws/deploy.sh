@@ -29,9 +29,14 @@ fi
 sed -i '/^SITE_ADDRESS=/d' "$ENV_FILE"
 echo "SITE_ADDRESS=$SITE_ADDRESS" >> "$ENV_FILE"
 
+# Instana (#80) is opt-in: once INSTANA_AGENT_KEY is in the host .env, run the agent and trace every service.
+COMPOSE_FILES=(-f "$RELEASE/infra/docker-compose.yml" -f "$RELEASE/infra/aws/docker-compose.aws.yml")
+if grep -q '^INSTANA_AGENT_KEY=.' "$ENV_FILE"; then
+  COMPOSE_FILES+=(-f "$RELEASE/infra/instana/docker-compose.instana.yml")
+  echo "== Instana enabled"
+fi
 dc() {
-  docker compose -p flashgate --env-file "$ENV_FILE" \
-    -f "$RELEASE/infra/docker-compose.yml" -f "$RELEASE/infra/aws/docker-compose.aws.yml" "$@"
+  docker compose -p flashgate --env-file "$ENV_FILE" "${COMPOSE_FILES[@]}" "$@"
 }
 
 # Quiet pulls/builds: SSM keeps only ~24 KB of output, which progress bars would fill before the result line.
