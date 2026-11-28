@@ -1,0 +1,81 @@
+# Instana APM (#80), opt-in. Adds the Instana host agent and loads @instana/collector into every Node service.
+#   docker compose -f infra/docker-compose.yml -f infra/instana/docker-compose.instana.yml --env-file infra/instana/.env up -d
+# On AWS, deploy.sh adds this file by itself once INSTANA_AGENT_KEY is in /opt/flashgate/shared/.env.
+# See infra/instana/README.md. The agent key is a secret: keep it in .env files, never in git.
+x-traced: &traced
+  NODE_OPTIONS: --import @instana/collector/esm-register.mjs
+  INSTANA_AGENT_HOST: host.docker.internal # the agent runs on the host network (see below)
+  INSTANA_AGENT_PORT: "42699"
+
+services:
+  instana-agent:
+    image: icr.io/instana/agent
+    restart: unless-stopped
+    # The host agent watches the Docker host, its containers and processes, so it needs the host's view.
+    network_mode: host
+    pid: host
+    privileged: true
+    environment:
+      INSTANA_AGENT_KEY: ${INSTANA_AGENT_KEY:?set INSTANA_AGENT_KEY (Instana UI > Deploy Agent)}
+      INSTANA_DOWNLOAD_KEY: ${INSTANA_DOWNLOAD_KEY:-}
+      INSTANA_AGENT_ENDPOINT: ${INSTANA_AGENT_ENDPOINT:?set INSTANA_AGENT_ENDPOINT (Instana UI > Deploy Agent)}
+      INSTANA_AGENT_ENDPOINT_PORT: ${INSTANA_AGENT_ENDPOINT_PORT:-443}
+      INSTANA_AGENT_ZONE: ${INSTANA_AGENT_ZONE:-flashgate}
+    volumes:
+      - /var/run:/var/run
+      - /run:/run
+      - /dev:/dev:ro
+      - /sys:/sys:ro
+      - /var/log:/var/log:ro
+
+  ingress-1:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: ingress }
+
+  ingress-2:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: ingress }
+
+  ingress-3:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: ingress }
+
+  admission:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: admission }
+
+  gateway:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: gateway }
+
+  booking:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: booking }
+
+  inventory:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: inventory }
+
+  saga:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: saga }
+
+  payment:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: payment }
+
+  notification:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: notification }
+
+  outbox-publisher:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: outbox-publisher }
+
+  query:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: query }
+
+  projector:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: { <<: *traced, INSTANA_SERVICE_NAME: projector }

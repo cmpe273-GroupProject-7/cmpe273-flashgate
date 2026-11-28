@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="590" viewBox="0 0 960 590" font-family="Helvetica, Arial, sans-serif" font-size="13">
+  <!-- FlashGate architecture (report Fig. 1). Edit this file; render with docs/report/render-figures.mjs. -->
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#222"/>
+    </marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#777"/>
+    </marker>
+    <style>
+      .svc { fill: #ffffff; stroke: #222; stroke-width: 1.4; }
+      .store { fill: #eeeeee; stroke: #222; stroke-width: 1.4; }
+      .edge { fill: #f7f7f7; stroke: #222; stroke-width: 1.4; }
+      .lane { fill: none; stroke: #999; stroke-width: 1; stroke-dasharray: 5 4; }
+      .ln { stroke: #222; stroke-width: 1.4; fill: none; marker-end: url(#a); }
+      .mon { stroke: #777; stroke-width: 1.1; fill: none; stroke-dasharray: 4 3; marker-end: url(#g); }
+      .t { text-anchor: middle; }
+      .b { font-weight: bold; }
+      .s { font-size: 11px; fill: #333; }
+      .lab { font-size: 11px; fill: #222; }
+      .lanet { font-size: 12px; font-weight: bold; fill: #555; }
+    </style>
+  </defs>
+
+  <!-- lanes -->
+  <rect class="lane" x="215" y="12" width="730" height="150" rx="6"/>
+  <text class="lanet" x="225" y="30">A. Waiting room (Redis, one hash slot per event)</text>
+  <rect class="lane" x="215" y="176" width="730" height="150" rx="6"/>
+  <text class="lanet" x="225" y="194">B. Booking (synchronous, PostgreSQL is the source of truth)</text>
+  <rect class="lane" x="215" y="340" width="730" height="200" rx="6"/>
+  <text class="lanet" x="225" y="358">C. Asynchronous: transactional outbox, Kafka, saga, CQRS read side</text>
+
+  <!-- client and edge -->
+  <rect class="edge" x="15" y="230" width="80" height="70" rx="6"/>
+  <text class="t b" x="55" y="260">Browser</text>
+  <text class="t s" x="55" y="277">React app</text>
+  <rect class="edge" x="120" y="60" width="80" height="420" rx="6"/>
+  <text class="t b" x="160" y="250">Edge</text>
+  <text class="t b" x="160" y="266">proxy</text>
+  <text class="t s" x="160" y="284">NGINX</text>
+  <text class="t s" x="160" y="298">(Caddy TLS</text>
+  <text class="t s" x="160" y="311">on AWS)</text>
+  <path class="ln" d="M95,265 L118,265"/>
+
+  <!-- lane A -->
+  <rect class="svc" x="240" y="50" width="120" height="58" rx="5"/>
+  <rect class="svc" x="245" y="55" width="120" height="58" rx="5"/>
+  <rect class="svc" x="250" y="60" width="120" height="58" rx="5"/>
+  <text class="t b" x="310" y="84">ingress ×3</text>
+  <text class="t s" x="310" y="100">join · status · SSE</text>
+  <rect class="store" x="430" y="48" width="210" height="96" rx="5"/>
+  <text class="t b" x="535" y="68">Redis: waiting room</text>
+  <text class="t s" x="535" y="86">:seq (INCR) · :queue (ZSET)</text>
+  <text class="t s" x="535" y="101">:admitted · :leases · :admission-order</text>
+  <text class="t s" x="535" y="116">admission:used:&lt;jti&gt; (replay)</text>
+  <text class="t s" x="535" y="131">one Lua script per join</text>
+  <rect class="svc" x="700" y="60" width="110" height="58" rx="5"/>
+  <text class="t b" x="755" y="84">admission</text>
+  <text class="t s" x="755" y="100">rate · in-flight cap</text>
+  <rect class="store" x="840" y="60" width="95" height="58" rx="5"/>
+  <text class="t b" x="887" y="84">Prometheus</text>
+  <text class="t s" x="887" y="100">+ Grafana</text>
+  <path class="ln" d="M200,89 L248,89"/>
+  <path class="ln" d="M370,89 L428,89"/>
+  <text class="lab" x="378" y="82">Lua</text>
+  <path class="ln" d="M700,89 L642,89"/>
+  <text class="lab" x="652" y="82">oldest</text>
+  <text class="lab" x="652" y="105">first</text>
+  <path class="ln" d="M840,89 L812,89"/>
+  <text class="lab" x="812" y="135">backpressure:</text>
+  <text class="lab" x="812" y="149">DB p95, errors, 5xx</text>
+
+  <!-- lane B -->
+  <rect class="svc" x="250" y="215" width="120" height="66" rx="5"/>
+  <text class="t b" x="310" y="240">gateway</text>
+  <text class="t s" x="310" y="256">verify JWT, bind user</text>
+  <text class="t s" x="310" y="270">single use (Redis)</text>
+  <rect class="svc" x="430" y="215" width="120" height="66" rx="5"/>
+  <text class="t b" x="490" y="240">booking</text>
+  <text class="t s" x="490" y="256">reserve · pay</text>
+  <text class="t s" x="490" y="270">Idempotency-Key</text>
+  <rect class="svc" x="610" y="215" width="120" height="66" rx="5"/>
+  <text class="t b" x="670" y="240">inventory</text>
+  <text class="t s" x="670" y="256">hold · confirm · release</text>
+  <text class="t s" x="670" y="270">SKIP LOCKED, expiry</text>
+  <rect class="store" x="790" y="205" width="145" height="96" rx="5"/>
+  <text class="t b" x="862" y="226">PostgreSQL</text>
+  <text class="t s" x="862" y="243">tickets · holds · bookings</text>
+  <text class="t s" x="862" y="258">payments · saga_state</text>
+  <text class="t s" x="862" y="273">outbox · processed_events</text>
+  <text class="t s" x="862" y="288">notifications_sent</text>
+  <path class="ln" d="M200,248 L248,248"/>
+  <text class="lab" x="204" y="240">Bearer</text>
+  <path class="ln" d="M370,248 L428,248"/>
+  <path class="ln" d="M550,248 L608,248"/>
+  <path class="ln" d="M730,248 L788,248"/>
+  <path class="mon" d="M350,215 L350,169 L470,169 L470,146"/>
+  <text class="lab" x="478" y="173">SET used:&lt;jti&gt; NX</text>
+
+  <!-- lane C -->
+  <rect class="svc" x="790" y="380" width="145" height="50" rx="5"/>
+  <text class="t b" x="862" y="402">outbox-publisher</text>
+  <text class="t s" x="862" y="418">polls outbox rows</text>
+  <path class="ln" d="M862,301 L862,378"/>
+  <rect class="store" x="430" y="380" width="300" height="50" rx="5"/>
+  <text class="t b" x="580" y="401">Kafka</text>
+  <text class="t s" x="580" y="418">key = holdId · retries then &lt;topic&gt;.dlq</text>
+  <path class="ln" d="M790,405 L732,405"/>
+  <rect class="svc" x="430" y="470" width="110" height="56" rx="5"/>
+  <text class="t b" x="485" y="493">saga</text>
+  <text class="t s" x="485" y="509">×2, leases in DB</text>
+  <rect class="svc" x="560" y="470" width="110" height="56" rx="5"/>
+  <text class="t b" x="615" y="493">payment</text>
+  <text class="t s" x="615" y="509">mock, idempotent</text>
+  <rect class="svc" x="680" y="470" width="95" height="56" rx="5"/>
+  <text class="t b" x="727" y="493">notification</text>
+  <text class="t s" x="727" y="509">1 message/hold</text>
+  <rect class="svc" x="250" y="470" width="120" height="56" rx="5"/>
+  <text class="t b" x="310" y="493">projector</text>
+  <text class="t s" x="310" y="509">events → read model</text>
+  <rect class="store" x="250" y="380" width="120" height="50" rx="5"/>
+  <text class="t b" x="310" y="401">query</text>
+  <text class="t s" x="310" y="418">Redis read model</text>
+    <path class="ln" d="M485,432 L485,468"/>
+  <path class="ln" d="M727,432 L727,468"/>
+  <path class="ln" d="M430,420 L400,420 L400,498 L372,498"/>
+  <path class="ln" d="M310,470 L310,432"/>
+  <path class="ln" d="M540,498 L558,498"/>
+  <text class="lab" x="548" y="545">charge (HTTP)</text>
+  <path class="mon" d="M485,526 L485,560 L782,560 L782,318 L700,318 L700,283"/>
+  <text class="lab" x="500" y="577">confirm / release hold (HTTP to inventory)</text>
+  <path class="ln" d="M250,405 L230,405 L230,455 L202,455"/>
+  <text class="lab" x="216" y="474">/events</text>
+  </svg>
