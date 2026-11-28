@@ -1,0 +1,270 @@
+% Sections III (System Architecture) and IV (Integration) of the IEEE report, #41. Owner: Thanzeel.
+% LaTeX copy of architecture-integration.md (converted with pandoc, then fixed by hand). Keep the two in sync.
+% In the IEEEtran main file: \usepackage{graphicx,booktabs,url}, then \input{architecture-integration}.
+% Merge the bibliography below into the report's single thebibliography (keys r1..r9).
+\section{System Architecture}
+
+\subsection{Design goals}
+
+FlashGate sells a fixed number of seats to a crowd that arrives all at once. The architecture follows from four
+requirements:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \textbf{No oversell.} The number of seats sold or held never exceeds capacity, under any concurrency or failure.
+\item
+  \textbf{Fairness.} Users are served in the order they arrived (first in, first out), across every replica of the front door.
+\item
+  \textbf{Protect the core.} The booking database sees only the load it can absorb. Everyone else waits in a cheap,
+  horizontally scalable waiting room instead of retrying against it (the ``thundering herd'').
+\item
+  \textbf{Survive partial failure.} A crashed process, a lost message or a duplicated request must not lose a user's
+  place, charge a user twice, or leave a booking stuck.
+\end{enumerate}
+
+The system is eleven Node.js 22 services plus an NGINX edge proxy, Redis, Apache Kafka \cite{r3} and PostgreSQL. Each
+service owns its data and talks to the others through contracts that were frozen in week 1 (\texttt{contracts/}): an
+OpenAPI file per HTTP service, a JSON schema per Kafka topic, the database schema, the Redis key layout and the
+admission-token format. Every service exposes \texttt{/healthz} and Prometheus metrics through one shared Express factory
+(\texttt{packages/common}). Fig.~\ref{fig:arch} shows the three parts of the system: the waiting room, the synchronous booking path and
+the asynchronous event path.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/architecture.pdf}
+\caption{FlashGate architecture. Lane A holds users in a FIFO line in Redis; admission lets them through at a rate the database can take. Lane B reserves seats synchronously against PostgreSQL. Lane C carries every state change as an event, through a transactional outbox and Kafka, to the payment saga, notifications and the read model.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Edge proxy}
+
+All client traffic enters through one NGINX proxy. On AWS, Caddy sits in front of it for TLS. The proxy serves the
+built React app at \texttt{/} and routes by path: \texttt{/queue/*} to the three ingress replicas, \texttt{/bookings*} to the gateway and
+\texttt{/events*} to the query service. Booking, inventory and the other internal services are not reachable from outside.
+The ingress upstream uses \texttt{least\_conn}, because Server-Sent Event (SSE) streams are long-lived and round robin would
+pile them onto one replica. It marks a replica down after \texttt{max\_fails=3} failures within \texttt{fail\_timeout=2s}, and it
+re-resolves replica names through Docker DNS, so it starts and keeps working with a replica stopped \cite{r8}.
+\texttt{POST\ /queue/join} is retried on another replica even though it is a POST (\texttt{proxy\_next\_upstream\ ...\ non\_idempotent}).
+This is safe only because join is idempotent (Section~\ref{sec:ingress}).
+
+\subsection{Waiting room: ingress and the global sequencer}\label{sec:ingress}
+
+The waiting room is the first line of defense, and it must be both scalable and strictly fair. Ingress replicas are
+stateless; the line lives in Redis. Each event's keys share one hash tag, \texttt{\{evt:\textless{}eventId\textgreater{}\}}, so they live in the
+same Redis Cluster slot and one Lua script can touch all of them atomically. Redis runs a script to completion before
+it runs any other command \cite{r6}. A join is one script that, atomically:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  returns the user's existing token if they already joined (\texttt{\{evt:E\}:user:\textless{}userId\textgreater{}}), which makes join idempotent;
+\item
+  otherwise \texttt{INCR}s the event's sequence counter \texttt{\{evt:E\}:seq};
+\item
+  \texttt{ZADD}s a new opaque queue token to the sorted set \texttt{\{evt:E\}:queue} with the sequence number as its score;
+\item
+  records the token's owner, which admission needs later.
+\end{enumerate}
+
+Because the sequencer and the queue are in one slot and every replica goes through the same script, any number of
+ingress replicas produce a single global order. A user's position is \texttt{ZRANK\ +\ 1}. Clients follow their position over
+SSE (\texttt{/queue/stream}), or by polling \texttt{/queue/status} if the stream drops. Any replica can answer for any token.
+
+\subsection{Admission control and backpressure}
+
+The admission service moves users from the line to ``admitted'', oldest first. Each tick it reads the lowest scores
+from \texttt{:queue} and signs an admission token for each user. Then one Lua script, for each user, does \texttt{ZREM} from
+\texttt{:queue} and, only if that removed the user, \texttt{HSET} into \texttt{:admitted} and appends the token to \texttt{:admission-order}.
+Redis Lua cannot compute an HMAC, so signing happens between the read and the script. The conditional \texttt{ZREM} makes
+concurrent admitters safe: a racing admitter's \texttt{ZREM} returns 0 and its token is thrown away.
+
+Two limits control the flow. A \textbf{token bucket} sets the admission rate. A \textbf{bounded in-flight count} caps how many
+admitted users may be in checkout at once. Each admitted user holds a lease in \texttt{\{evt:E\}:leases}. The lease counts
+against the cap (200 by default) until it expires or is released through \texttt{POST\ /admission/release}. The cap is
+checked inside the Lua script, so even several admission replicas together never exceed it.
+
+The rate adapts to the health of the system behind it (\textbf{backpressure}). Booking and inventory export
+database-latency, error and in-flight metrics. Every 5 s admission queries Prometheus for four signals: the DB p95
+latency, the DB error rate, the number of DB queries in flight and the booking 5xx ratio. Each signal scores from 1
+(healthy) to 0 (overloaded) between an ``ok'' and a ``bad'' threshold. The worst score sets the factor \emph{f}, and the
+admission rate becomes $r = r_{\min} + (r_{\mathrm{base}} - r_{\min})\, f$. The rate falls at once when
+a signal worsens and climbs back only in steps. If Prometheus is unreachable, admission keeps its last rate and never
+raises it.
+
+\subsection{Admission token and the gateway}
+
+The admission token is a JWT (HS256) \cite{r9} whose claims bind it to a user (\texttt{sub}) and an event (\texttt{eid}). It carries the
+user's sequence number (\texttt{seq}), a unique id (\texttt{jti}) and a 300 s expiry. The gateway is the only way into booking. It
+checks the token's signature and expiry, then that the token's user and event match the request. Last, it marks the
+token used in Redis with \texttt{SET\ admission:used:\textless{}jti\textgreater{}\ \textless{}Idempotency-Key\textgreater{}\ NX}. A second reservation with a different
+\texttt{Idempotency-Key} gets \texttt{409\ token\_already\_used}. A retry with the same key passes through and gets the original
+hold back. So an admission token buys exactly one reservation, but a lost response can still be retried safely.
+
+\subsection{Booking and inventory: no oversell}
+
+Seats are rows in PostgreSQL, the single source of truth for inventory. Inventory takes a hold by locking free seat
+rows with \texttt{SELECT\ ...\ FOR\ UPDATE\ SKIP\ LOCKED}. Concurrent requests skip each other's locked rows instead of waiting
+on them or double-selling them. A hold is all or nothing: either every requested seat is held, or none is. Booking
+derives the hold id from the user and the client's \texttt{Idempotency-Key}. So a retried reserve can never create a second
+hold. It writes the hold and its \texttt{booking-created} event in one transaction. A hold not paid for by \texttt{expires\_at} is
+released by an expiry worker. Several replicas can run the worker, because it also claims rows with \texttt{SKIP\ LOCKED}.
+
+\subsection{Events: transactional outbox, Kafka and idempotent consumers}
+
+A service never writes to its database and publishes to Kafka as two separate steps, because a crash between the two
+would lose or invent an event. Instead it writes the event into an \texttt{outbox} table in the same transaction as the
+state change (the transactional outbox pattern \cite{r2}). The outbox-publisher then sends the unpublished rows to Kafka.
+Messages are keyed by hold id, so one booking's events stay in order within a partition. Delivery is at least once \cite{r7}.
+Every consumer is idempotent \cite{r5}: it records \texttt{(consumer,\ eventId)} in \texttt{processed\_events} in the same transaction as
+its side effect, so a redelivered message changes nothing. A handler that keeps failing is retried 5 times with
+exponential backoff, and the message then goes to \texttt{\textless{}topic\textgreater{}.dlq}.
+
+\subsection{Payment saga}
+
+Payment and seat confirmation cannot share one database transaction, so they are coordinated by an orchestrated saga
+\cite{r1}. When a user pays, booking moves the hold to \texttt{PAYMENT\_PENDING} and emits \texttt{payment-requested}. The saga charges
+the (mock) payment service with an idempotency key derived from the hold. On \texttt{payment-succeeded} it confirms the
+hold and emits \texttt{booking-confirmed}. On \texttt{payment-failed} it releases the hold, which is the compensating action.
+All saga progress lives in \texttt{saga\_state} rows, not in memory, and workers claim rows with a lease (\texttt{FOR\ UPDATE\ SKIP\ LOCKED}). So several saga copies share the work, and a copy that dies mid-step hands its row to another.
+
+A payment timeout is decided \textbf{cancel-first}: at the deadline the saga asks payment to cancel. If the charge had
+already succeeded, the saga confirms instead of releasing, so a user is never charged for seats that were given away.
+Seats are released only for a payment reason. If the saga, payment or inventory is down, the step is retried with
+backoff, so our own outage never costs a user their seats.
+
+\subsection{Read side (CQRS) and notifications}
+
+Listing pages and seat counts are read far more often than they change, so they are served from a separate read
+model (CQRS \cite{r4}). The projector consumes \texttt{booking-created}, \texttt{booking-confirmed} and \texttt{inventory-released}. It applies
+each one to \texttt{\{evt:E\}:avail} in Redis with a Lua script that also records the event id, so a replayed event is
+applied once. The query service serves \texttt{/events} from that read model, so browsing never touches PostgreSQL. The read
+model is eventually consistent, and it is never used to decide whether a seat can be sold. The notification service
+sends one message per outcome, guaranteed by the primary key \texttt{(hold\_id,\ kind)} on \texttt{notifications\_sent}.
+
+\subsection{Observability and deployment}
+
+Prometheus scrapes every service and replica every 5 s. Grafana dashboards show queue depth against the admission
+rate and DB latency, an oversell counter computed in PostgreSQL, and saga outcomes. Grafana reads PostgreSQL through
+a role that may only \texttt{SELECT} four aggregate views, because a dashboard viewer can send any SQL that the datasource
+role is allowed to run. Production runs the same Docker Compose stack on one AWS EC2 host (2 vCPU, 8 GB). The host
+is created by a CloudFormation template, and Caddy serves it over HTTPS. GitHub Actions deploys \texttt{main} after CI
+passes, using OIDC credentials and SSM, so the host opens no SSH port.
+
+\subsection{Design trade-offs}
+
+\begin{itemize}
+\item
+  \textbf{One Redis slot per event} makes FIFO strict and simple, but one event's waiting room is limited to one Redis
+  node's throughput. Different events spread across slots. We judged a single node enough for one sale (Redis
+  executes on the order of $10^5$ simple commands per second), and strict order was the requirement we could
+  not give up.
+\item
+  \textbf{At-least-once delivery plus idempotency}, rather than exactly-once messaging, keeps Kafka simple. The cost is
+  that every consumer must deduplicate, which the shared consumer helper enforces.
+\item
+  \textbf{One EC2 host} keeps the demo inside the AWS Free plan. Every component is stateless or behind a replicated
+  store, so the same compose services can move to separate hosts without code changes. We did not test that
+  configuration.
+\end{itemize}
+
+\section{Integration}
+
+\subsection{Approach}
+
+The four slices were built in parallel against the frozen contracts, with stubs and fakes standing in for each
+neighbour: a \texttt{signTestToken()} helper minted admission tokens before admission existed, and the saga's tests used a
+fake inventory and payment. Integration then joined real services one pair at a time, in the order the data flows.
+Each step had an executable check that runs under \texttt{docker compose} (Table~\ref{tab:integration}).
+
+\begin{table*}[t]
+\caption{Integration steps and the check that proved each one}
+\label{tab:integration}
+\centering
+\begin{tabular}{@{}l p{0.28\textwidth} p{0.56\textwidth}@{}}
+\toprule
+Step & Joins & Check \\
+\midrule
+I1 & ingress $\rightarrow$ admission $\rightarrow$ gateway $\rightarrow$ booking & \texttt{npm run check:booking}: a user joins through the proxy, is admitted, and reserves with the real token; a second reserve with the same token is rejected \\
+I2 & reserve $\rightarrow$ outbox $\rightarrow$ Kafka $\rightarrow$ saga & \texttt{booking-created} reaches the saga; one saga row per hold \\
+I3 & pay $\rightarrow$ payment $\rightarrow$ confirm or release; hold expiry & each test card ends in its expected state (\texttt{CONFIRMED}, \texttt{PAYMENT\_FAILED}, \texttt{PAYMENT\_TIMEOUT}); an abandoned hold expires and its seats return \\
+I4 & events $\rightarrow$ projector $\rightarrow$ query $\rightarrow$ UI & availability in the UI follows bookings \\
+X5 & whole path from the browser & join $\rightarrow$ admitted $\rightarrow$ reserve $\rightarrow$ pay $\rightarrow$ confirmed, in compose \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Problems found during integration}
+
+Integration found problems that no single slice's tests could see:
+
+\begin{itemize}
+\item
+  \textbf{The first end-to-end k6 run never confirmed a booking.} Both events were published, but no payment was made and
+  the hold stayed \texttt{PAYMENT\_PENDING} (the U8 report, Nov 20). The saga was not yet wired to the real events. After
+  integration, the same run confirmed every purchase.
+\item
+  \textbf{The in-flight cap stalled a load test.} With 200 virtual users and the 200-lease cap, only 99 users were
+  confirmed. Users who had finished checkout still held their leases, so admission stopped. The load test now calls
+  \texttt{POST\ /admission/release} after a confirmation. Releasing the lease from the saga on \texttt{booking-confirmed} and on
+  release is the production fix, and it is listed under future work.
+\item
+  \textbf{Topics with one partition left one saga copy idle.} With the default single partition, Kafka gave all events to
+  one consumer and the second saga copy only stood by. Creating topics with 3 partitions let both copies work. Order
+  per booking is unaffected, because messages are keyed by hold id.
+\item
+  \textbf{A crash of an ingress replica produced a few 502s.} In the D1 drill (Section~\ref{sec:verify}), joins that were waiting to
+  connect to the dead replica's address could get \texttt{502\ no\ live\ upstreams} while NGINX re-resolved the upstream. The
+  browser now retries a join on 502, 503 or 504. Because join is idempotent, the retry keeps the user's place.
+\end{itemize}
+
+\subsection{Verifying the integrated system}\label{sec:verify}
+
+We verified the integrated system with one load test and three failure drills. Each drill is a script in \texttt{drills/}
+that ends in PASS or FAIL.
+
+\textbf{Load (U8).} 5,000 k6 virtual users each ran the whole flow (join, admission, reserve, pay, confirm) against
+10,000 seats. All 5,000 purchases were confirmed, with 0 failed requests out of 1,267,013. The reserve p95 was
+35.8 ms and the overall HTTP p95 was 50.6 ms. Admission held the configured 10 users/s throughout. After the run, no
+seat was oversold, and the admission order matched the join order for all 7,001 recorded admissions.
+
+\textbf{D1, kill an ingress replica mid-sale.} 2,000 users joined at 100 joins/s and waited on SSE. Eight seconds in, we
+ran \texttt{docker\ kill} on one of the three ingress replicas. In 3 of 3 runs:
+
+\begin{itemize}
+\item
+  every user was in line exactly once, with sequence numbers 1 to 2,000 and no gaps;
+\item
+  there were 0 FIFO violations: every user who finished joining before another was ahead of them;
+\item
+  each of the 249 to 256 SSE streams cut by the crash resumed with the same token on another replica;
+\item
+  no user was reported expired, and no user's position went up;
+\item
+  admission admitted in exact sequence order;
+\item
+  \texttt{check:fifo} passed on the two surviving replicas, and again on all three after the restart.
+\end{itemize}
+
+\textbf{D2, kill the saga and notification mid-flow.} During 40 bookings we sent 13 \texttt{kill\ -9} signals to the two saga
+copies and the notification service, at one point killing both saga copies at once. Then we reset the consumer
+groups to the earliest offset, so every message was delivered again. Every booking still ended \texttt{CONFIRMED} or
+\texttt{RELEASED}. No hold was charged twice, and every user got exactly one message. The replay left the database
+unchanged, with 735 saga and 485 notification duplicates skipped.
+
+\textbf{D3, duplicate payments.} A double-clicked Pay (10 identical requests), 10 concurrent charges from the saga, a
+resent payment event and a payment service killed mid-charge each produced exactly 1 charge, 1 confirmation and 1
+message.
+
+% ---- references for these sections ----
+\begin{thebibliography}{9}
+\bibitem{r1} H. Garcia-Molina and K. Salem, ``Sagas,'' in \emph{Proc. ACM SIGMOD Int. Conf. Management of Data}, 1987, pp. 249--259.
+\bibitem{r2} C. Richardson, \emph{Microservices Patterns}. Shelter Island, NY, USA: Manning, 2018.
+\bibitem{r3} J. Kreps, N. Narkhede, and J. Rao, ``Kafka: A distributed messaging system for log processing,'' in \emph{Proc. NetDB Workshop}, 2011.
+\bibitem{r4} M. Fowler, ``CQRS,'' martinfowler.com, Jul. 2011. [Online]. Available: \url{https://martinfowler.com/bliki/CQRS.html}
+\bibitem{r5} G. Hohpe and B. Woolf, \emph{Enterprise Integration Patterns}. Boston, MA, USA: Addison-Wesley, 2003.
+\bibitem{r6} Redis Ltd., ``Scripting with Lua,'' Redis documentation. [Online]. Available: \url{https://redis.io/docs/latest/develop/programmability/eval-intro/}
+\bibitem{r7} M. Kleppmann, \emph{Designing Data-Intensive Applications}. Sebastopol, CA, USA: O'Reilly, 2017.
+\bibitem{r8} F5, Inc., ``Module ngx\_http\_upstream\_module,'' NGINX documentation. [Online]. Available: \url{https://nginx.org/en/docs/http/ngx\_http\_upstream\_module.html}
+\bibitem{r9} M. Jones, J. Bradley, and N. Sakimura, ``JSON Web Token (JWT),'' IETF RFC 7519, May 2015.
+\end{thebibliography}
