@@ -20,6 +20,12 @@ Parameters:
     Type: String
     Default: cmpe273-GroupProject-7/cmpe273-flashgate
     Description: owner/name allowed to assume the deploy role (case-sensitive, as in the OIDC sub claim).
+  GitHubRepoWithIds:
+    Type: String
+    Default: cmpe273-GroupProject-7@325491536/cmpe273-flashgate@1435145709
+    Description: >-
+      The same repo as GitHub now writes it in the OIDC sub claim, with the owner and repo ids
+      (repo:<owner>@<ownerId>/<name>@<repoId>:ref:...). Our tokens use this form, so the plain form alone never matches (#94).
   GitHubBranch:
     Type: String
     Default: main
@@ -177,7 +183,10 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/${GitHubBranch}
+                # Either form of the sub claim, but only for this repo and branch.
+                token.actions.githubusercontent.com:sub:
+                  - !Sub repo:${GitHubRepo}:ref:refs/heads/${GitHubBranch}
+                  - !Sub repo:${GitHubRepoWithIds}:ref:refs/heads/${GitHubBranch}
       Policies:
         - PolicyName: deploy
           PolicyDocument:
