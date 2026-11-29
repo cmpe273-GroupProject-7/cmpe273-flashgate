@@ -25,7 +25,7 @@ if existing then
   if score then
     return {existing, score, 0}
   end
-  -- Token no longer in the queue: the user was already admitted (or expired). Do not re-queue.
+  -- Token no longer in the queue: the user was admitted (or expired). join() decides whether to re-queue.
   return {existing, '-1', 0}
 end
 local seq = redis.call('INCR', KEYS[1])
@@ -33,6 +33,23 @@ redis.call('ZADD', KEYS[2], seq, ARGV[1])
 redis.call('SET', KEYS[3], ARGV[1], 'EX', tonumber(ARGV[2]))
 redis.call('HSET', KEYS[4], ARGV[1], ARGV[3])
 return {ARGV[1], tostring(seq), 1}
+`;
+
+// Re-queue a user whose admission has run out (issue #92): a new place at the back of the line.
+// Compare-and-swap on the user key, so concurrent re-joins (or a re-join racing a fresh join) create
+// one new place; the losers get the winner's token. The old token's :admitted entry is kept as history.
+// KEYS: seq, queue, user, owners. ARGV: old token, new token, user key TTL, userId.
+const REJOIN_LUA = `
+local current = redis.call('GET', KEYS[3])
+if current and current ~= ARGV[1] then
+  local score = redis.call('ZSCORE', KEYS[2], current)
+  return {current, score or '-1', 0}
+end
+local seq = redis.call('INCR', KEYS[1])
+redis.call('ZADD', KEYS[2], seq, ARGV[2])
+redis.call('SET', KEYS[3], ARGV[2], 'EX', tonumber(ARGV[3]))
+redis.call('HSET', KEYS[4], ARGV[2], ARGV[4])
+return {ARGV[2], tostring(seq), 1}
 `;
 
 export const tag = (eventId) => `{evt:${eventId}}`;
@@ -47,6 +64,20 @@ export const keys = {
 
 export function isValidId(s) {
   return typeof s === 'string' && ID_RE.test(s);
+}
+
+/**
+ * Expiry (ms) of an admission token, read from its `exp` claim without checking the signature.
+ * Ingress has no signing secret and only needs to know whether the user's admission ran out; the gateway
+ * still verifies the token. Returns null if the token can't be read.
+ */
+export function admissionTokenExpiryMs(admissionToken) {
+  try {
+    const exp = JSON.parse(Buffer.from(admissionToken.split('.')[1], 'base64url')).exp;
+    return Number.isFinite(exp) ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Queue tokens are opaque to clients but carry the eventId so status calls can find the right keys. */
@@ -69,30 +100,37 @@ export function eventIdFromToken(token) {
 export class WaitingRoomQueue {
   /**
    * @param {import('ioredis').Redis} redis
-   * @param {{ userKeyTtlSeconds?: number, defaultAdmitRate?: number }} [opts]
+   * @param {{ userKeyTtlSeconds?: number, defaultAdmitRate?: number, now?: () => number }} [opts]
    */
-  constructor(redis, { userKeyTtlSeconds = 6 * 3600, defaultAdmitRate = 10 } = {}) {
+  constructor(redis, { userKeyTtlSeconds = 6 * 3600, defaultAdmitRate = 10, now = Date.now } = {}) {
     this.redis = redis;
     this.userKeyTtlSeconds = userKeyTtlSeconds;
     this.defaultAdmitRate = defaultAdmitRate;
+    this.now = now;
     this.redis.defineCommand('wrJoin', { numberOfKeys: 4, lua: JOIN_LUA });
+    this.redis.defineCommand('wrRejoin', { numberOfKeys: 4, lua: REJOIN_LUA });
   }
 
-  /** Join the waiting room. Returns { queueToken, sequence, position, alreadyJoined }. */
+  /**
+   * Join the waiting room. Returns { queueToken, sequence, position, state, alreadyJoined }.
+   * A user who already holds a place, or whose admission token is still valid, gets the same token back.
+   * A user whose admission token has expired (or whose token is EXPIRED) is put back at the end of the line.
+   */
   async join(eventId, userId) {
     if (!isValidId(eventId)) throw new BadInput('invalid eventId');
     if (!isValidId(userId)) throw new BadInput('invalid userId');
 
-    const [token, score, created] = await this.redis.wrJoin(
-      keys.seq(eventId),
-      keys.queue(eventId),
-      keys.user(eventId, userId),
-      keys.owners(eventId),
-      newQueueToken(eventId),
-      this.userKeyTtlSeconds,
-      userId,
+    const userKeys = [keys.seq(eventId), keys.queue(eventId), keys.user(eventId, userId), keys.owners(eventId)];
+    let [token, score, created] = await this.redis.wrJoin(
+      ...userKeys, newQueueToken(eventId), this.userKeyTtlSeconds, userId,
     );
-    const status = await this.status(token);
+    let status = await this.status(token);
+    if (this.#admissionRanOut(status)) {
+      [token, score, created] = await this.redis.wrRejoin(
+        ...userKeys, token, newQueueToken(eventId), this.userKeyTtlSeconds, userId,
+      );
+      status = await this.status(token);
+    }
     return {
       queueToken: token,
       sequence: Number(score) > 0 ? Number(score) : null,
@@ -100,6 +138,14 @@ export class WaitingRoomQueue {
       state: status.state,
       alreadyJoined: created === 0,
     };
+  }
+
+  /** True if the user is out of line and holds no usable admission token. */
+  #admissionRanOut(status) {
+    if (status.state === 'EXPIRED') return true;
+    if (status.state !== 'ADMITTED') return false;
+    const expiresAt = admissionTokenExpiryMs(status.admissionToken);
+    return expiresAt !== null && expiresAt <= this.now();
   }
 
   /** WAITING (with position + ETA) | ADMITTED (with admissionToken) | EXPIRED (unknown or finished token). */

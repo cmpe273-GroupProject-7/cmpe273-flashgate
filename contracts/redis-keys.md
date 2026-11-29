@@ -26,4 +26,4 @@ eventId and userId must match `^[A-Za-z0-9_.@-]{1,64}$` (also prevents Redis key
 ## Contract between ingress and admission
 - Admission picks the lowest scores from `:queue` (`ZRANGE ... 0 n-1`), looks up each owner in `:owners`, signs the tokens, then in one Lua script for each: `ZREM :queue` and, only if that removed it, `HSET :admitted <queueToken> <admissionToken>`. Redis Lua cannot HMAC, so signing happens between the read and the script; the conditional `ZREM` makes concurrent admitters safe.
 - A user whose token is in neither `:queue` nor `:admitted` is reported as `EXPIRED`.
-- A user who re-joins after being admitted is **not** re-queued (their `:user:` key still points at the same token).
+- A user who re-joins after being admitted is **not** re-queued while their admission token is still valid (their `:user:` key still points at the same token). Once that token has expired (by its `exp` claim), or their queue token is `EXPIRED`, re-joining puts them at the back of the line with a new queue token and sequence number, and admission admits them again in FIFO order. The old token's `:admitted` entry is kept as history (issue #92).
