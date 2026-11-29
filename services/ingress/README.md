@@ -8,11 +8,14 @@
 `POST /queue/join` runs one Lua script in Redis that, atomically: returns the existing place if the user already joined, otherwise
 `INCR`s the event's global sequence, `ZADD`s the user's opaque queue token to the event's Sorted Set with that sequence as the score,
 and remembers the token for the user (plus token -> userId in `:owners`, which admission needs for the JWT `sub`). Because the sequencer and queue live in one hash-tagged slot, ordering is strict across any
-number of ingress nodes. Position = `ZRANK + 1`. See `contracts/redis-keys.md` for the key layout and the ingress/admission contract.
+number of ingress nodes. Position = `ZRANK + 1`.
+
+If the user's admission token has expired (or their token is `EXPIRED`), join hands out a new place at the back of the line
+instead of the dead token. A second Lua script swaps the user's token only if it is still the old one, so concurrent re-joins create one new place (#92). See `contracts/redis-keys.md` for the key layout and the ingress/admission contract.
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /queue/join` `{eventId, userId}` | join (idempotent) -> `{queueToken, position, state}` |
+| `POST /queue/join` `{eventId, userId}` | join (idempotent; re-queues at the back after the admission token expires) -> `{queueToken, position, state}` |
 | `GET /queue/status?token=` | `WAITING` (+position, estimatedWaitSeconds) / `ADMITTED` (+admissionToken) / `EXPIRED` |
 | `GET /queue/stream?token=` | same payload as Server-Sent Events until admitted/expired |
 
@@ -32,3 +35,4 @@ npm test -w @flashgate/ingress         # needs Redis (REDIS_URL or TEST_REDIS_UR
 - [x] Tests: 500 concurrent joins over 5 simulated nodes, idempotent join, HTTP, SSE
 - [x] 3 replicas behind the NGINX proxy, FIFO verified with `npm run check:fifo` (T2)
 - [x] Grafana panels: queue depth, joins/s, replica up (FlashGate overview, T5)
+- [x] Re-join after the admission token expires gets a new place at the back instead of the dead token (#92)
