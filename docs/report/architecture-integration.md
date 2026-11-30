@@ -95,8 +95,9 @@ hold back. So an admission token buys exactly one reservation, but a lost respon
 Seats are rows in PostgreSQL, the single source of truth for inventory. Inventory takes a hold by locking free seat
 rows with `SELECT ... FOR UPDATE SKIP LOCKED`. Concurrent requests skip each other's locked rows instead of waiting
 on them or double-selling them. A hold is all or nothing: either every requested seat is held, or none is. Booking
-derives the hold id from the user and the client's `Idempotency-Key`. So a retried reserve can never create a second
-hold. It writes the hold and its `booking-created` event in one transaction. A hold not paid for by `expires_at` is
+derives the hold id from the user and the client's `Idempotency-Key`, and the event id from the hold. Inventory commits
+the hold in its own transaction and booking then writes `booking-created`, so a retried reserve reaches the same hold and
+writes at most one `booking-created`, even after a crash between the two steps. A hold not paid for by `expires_at` is
 released by an expiry worker. Several replicas can run the worker, because it also claims rows with `SKIP LOCKED`.
 
 ### G. Events: transactional outbox, Kafka and idempotent consumers
