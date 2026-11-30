@@ -1,0 +1,158 @@
+% Juilee's subsection of section V (Implementation) of the IEEE report, #78, plus the D4 paragraph for the evaluation.
+% LaTeX copy of implementation-booking-path.md (converted by hand). Keep the two in sync.
+% In the IEEEtran main file (with \usepackage{graphicx,booktabs,url} from architecture-integration.tex), put
+% \input{implementation-booking-path} inside section V, and paste the D4 paragraph next to D1--D3.
+% Merge the bibliography below into the report's single thebibliography (keys j1..j3, after r1..r9).
+
+\subsection{Booking path: gateway, booking and inventory}\label{sec:booking-path}
+
+The booking path turns an admission token into seats. \textbf{Inventory} owns the seats in PostgreSQL and is the only
+service that locks them. \textbf{Booking} is the API for reserve, pay and status. The \textbf{gateway} sits in front of
+booking and lets each admission token buy exactly one reservation. All three are Node.js 22 services. Every seat is a
+row in \texttt{tickets} (\texttt{AVAILABLE}, \texttt{HELD} or \texttt{SOLD}, plus the owning hold). Every hold is a row
+in \texttt{holds} with its deadline \texttt{expires\_at} and its state (Table~\ref{tab:hold-states}). Partial indexes
+cover the hot queries: an event's free seats, a hold's seats, and \texttt{HELD} holds by deadline.
+
+\subsubsection{Inventory: a hold can never oversell}
+
+A hold is one transaction:
+
+\begin{enumerate}
+\item Insert the hold row with \texttt{ON\ CONFLICT\ DO\ NOTHING}. If the hold id already exists, return that hold, so a
+  retried call never takes more seats.
+\item Lock free seats:
+{\footnotesize
+\begin{verbatim}
+SELECT id FROM tickets
+ WHERE event_id = $1 AND status = 'AVAILABLE'
+ ORDER BY id LIMIT $n
+ FOR UPDATE SKIP LOCKED
+\end{verbatim}
+}
+  Seats locked by a concurrent request are skipped, and the scan continues until enough free seats are locked \cite{j1}.
+\item If fewer than $n$ seats come back, roll back (the hold row too) and answer \texttt{409\ sold\_out}. Holds are all
+  or nothing.
+\item Otherwise mark the seats \texttt{HELD} and commit.
+\end{enumerate}
+
+A seat changes owner only inside a transaction that holds its row lock, and only while it is \texttt{AVAILABLE}, so no
+seat can be sold twice. Because requests skip each other's locks, a burst of buyers never queues behind one lock. The
+cost is a brief \emph{under}-sell: if the last seats are locked by a request that is about to roll back, another
+request can get \texttt{sold\_out} for seats that free up a moment later. For a flash sale that is acceptable, and an
+oversell is not.
+
+\texttt{confirm} and \texttt{release} first lock the hold's row, so calls on one hold run one at a time and a repeat
+changes nothing. \texttt{confirm} marks the seats \texttt{SOLD} and writes the \texttt{bookings} row. Every release
+(payment failed, payment timed out, cancelled, expired) frees the seats and writes exactly one
+\texttt{inventory-released} event in the same transaction.
+
+\begin{table}[t]
+\caption{Hold states. Seats are \texttt{HELD} in the first two, \texttt{SOLD} once confirmed, and \texttt{AVAILABLE}
+after a release or expiry.}
+\label{tab:hold-states}
+\centering
+\footnotesize
+\begin{tabular}{@{}l p{0.33\columnwidth} p{0.30\columnwidth}@{}}
+\toprule
+Hold state & Moved there by & When \\
+\midrule
+\texttt{HELD} & inventory, on reserve & seats locked \\
+\texttt{PAYMENT\_PENDING} & booking, on Pay & before \texttt{expires\_at} \\
+\texttt{CONFIRMED} & inventory, called by the saga & payment succeeded \\
+\texttt{RELEASED} & inventory, called by the saga or a cancel & payment failed, timed out, or cancelled \\
+\texttt{EXPIRED} & inventory's expiry worker & still \texttt{HELD} after \texttt{expires\_at} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Booking: idempotent reserve without a distributed transaction}
+
+Inventory commits a hold in its own transaction, so booking cannot write the hold and its \texttt{booking-created}
+event in one database transaction. Instead booking \textbf{derives every id from the request}. The hold id is a UUID
+built from a SHA-256 hash of the user id and the client's \texttt{Idempotency-Key} \cite{j2,j3}; the event id is a hash
+of the hold id. Reserve asks inventory for that hold, then, in its own transaction, inserts \texttt{booking-created}
+(with \texttt{amountCents} = price $\times$ seats) using \texttt{ON\ CONFLICT\ DO\ NOTHING}. If booking crashes between
+the two steps, the client's retry with the same key reaches the same hold and writes the missing event. If nobody
+retries, the hold expires. A retry can never hold or emit twice. Redis only caches the response for 24~h; the derived
+ids, not the cache, carry the identity, so retries stay safe even if the cache is lost.
+
+\textbf{Pay} is one transaction: lock the hold, check it is \texttt{HELD} and not past \texttt{expires\_at}, move it to
+\texttt{PAYMENT\_PENDING} and insert \texttt{payment-requested} with an id derived from the hold and the key. A repeat
+with the same key finds its own event and gets \texttt{202} again; another key gets \texttt{409}. Because booking checks
+the deadline itself, nobody can pay for seats that are due back on sale, even while the expiry worker is down.
+
+\subsubsection{Gateway: one admission token, one reservation}
+
+The gateway checks the request before it consumes the token: signature and expiry (\texttt{401}), body and
+\texttt{Idempotency-Key} (\texttt{400}), then that the token's user and event match the request (\texttt{403}). Only
+then does one Lua script run
+\texttt{SET\ admission:used:\textless{}jti\textgreater{}\ \textless{}Idempotency-Key\textgreater{}\ NX\ EX\ \textless{}remaining\ lifetime\textgreater{}}
+and compare the stored key. A different key gets \texttt{409\ token\_already\_used}; the same key is forwarded and
+booking replays the original hold. So a malformed or mismatched request can never burn the real user's token, and a
+lost response can always be retried. The token stops at the gateway; booking receives the key and the token's
+\texttt{seq} for the FIFO check.
+
+\subsubsection{Expiry and metrics}
+
+Every inventory instance runs an expiry worker. Every second it takes up to 100 \texttt{HELD} holds past
+\texttt{expires\_at}, oldest first, with \texttt{FOR\ UPDATE\ SKIP\ LOCKED}, and releases them with reason
+\texttt{EXPIRED}, so replicas share the work and skip holds that a confirm, release or Pay is busy with.
+\texttt{PAYMENT\_PENDING} holds are left to the saga. Holds last 300~s by default.
+
+Booking and inventory time every transaction and export the DB latency, error and in-flight metrics that admission's
+backpressure reads (Section~III-D). A \texttt{sold\_out} rolls its transaction back but is \textbf{not} counted as a DB
+error; otherwise a sell-out would look like database trouble and slow admission at the busiest moment.
+
+\subsubsection{Testing}
+
+The three services have 45 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
+inventory, and one goes through the real gateway. The key ones:
+
+\begin{itemize}
+\item \textbf{No oversell:} 1000 parallel holds through 4 inventory instances (separate connection pools) on 500 seats.
+  Exactly 500 succeed and no seat is held twice, in about 2~s. Mixed quantities never give partial holds.
+\item \textbf{Races:} confirm racing release on one hold always has exactly one winner. 4 instances expiring 200 holds
+  at once expire each exactly once.
+\item \textbf{Idempotency:} 20 concurrent reserves with one key give one hold and one event; a crash between hold and
+  event is repaired by the retry; 10 concurrent Pays start one payment; 50 concurrent reserves with one token reach
+  booking once.
+\end{itemize}
+
+Each guard was also removed on purpose to check that the tests catch it. Without \texttt{SKIP\ LOCKED} row locking, all
+1000 holds ``succeeded''; without the worker's lock, 200 holds were expired 580 times; with random hold ids, or without
+\texttt{ON\ CONFLICT\ DO\ NOTHING}, the retry tests failed.
+
+\subsubsection{Trade-offs}
+
+\begin{itemize}
+\item \textbf{Derived ids instead of a distributed transaction.} Every crash window closes by a retry or by expiry. The
+  one visible gap: after a crash with no retry, consumers can see \texttt{inventory-released} for a hold whose
+  \texttt{booking-created} was never sent. The saga tolerates this; the read model would add those seats back without
+  ever having removed them.
+\item \textbf{A shared database.} Booking and inventory share one PostgreSQL database, and Pay updates \texttt{holds}
+  directly. That keeps Pay to one transaction, at the cost of coupling the two schemas.
+\item \textbf{Leases outlive checkouts.} A user whose hold is confirmed, released or expired keeps an admission lease
+  until it times out (600~s). D4 and the load test both showed it (Section~IV-B). Releasing the lease when a hold ends
+  is future work.
+\end{itemize}
+
+% ---- For the evaluation: paste next to the D1--D3 paragraphs ----
+\textbf{D4, abandon a checkout.} On the full Docker stack, a user reserved 2 seats through the waiting room and never
+paid, with holds shortened to 20~s. In 2 of 2 runs, all 30 checks passed:
+
+\begin{itemize}
+\item the hold expired 2~s after its deadline (including the script's 1~s polling), and its seats were back on sale
+  with exactly one \texttt{inventory-released} event (reason \texttt{EXPIRED});
+\item the saga, the read model and the notification service agreed: saga \texttt{RELEASED}, availability back to its
+  starting value, and one \texttt{EXPIRED} message;
+\item a late Pay got \texttt{409} and charged nothing, and the next user bought exactly the abandoned seats;
+\item with inventory killed past a hold's deadline, Pay was still refused, and the hold expired exactly once after the
+  restart.
+\end{itemize}
+
+% ---- Merge into the report's single thebibliography ----
+\begin{thebibliography}{3}
+\bibitem{j1} PostgreSQL Global Development Group, ``SELECT: The Locking Clause,'' \emph{PostgreSQL 16 Documentation}. [Online]. Available: \url{https://www.postgresql.org/docs/16/sql-select.html\#SQL-FOR-UPDATE-SHARE}
+\bibitem{j2} J. Jena and S. Dalal, ``The Idempotency-Key HTTP Header Field,'' IETF Internet-Draft draft-ietf-httpapi-idempotency-key-header, work in progress.
+\bibitem{j3} K. Davis, B. Peabody, and P. Leach, ``Universally Unique IDentifiers (UUIDs),'' IETF RFC 9562, May 2024.
+\end{thebibliography}
