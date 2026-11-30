@@ -14,6 +14,7 @@ npm run up         # everything: data stores, proxy, 3 ingress replicas and all 
 | Edge proxy (public entry) | http://localhost:8080 |
 | Prometheus targets | http://localhost:9090/targets |
 | Grafana (no login, opens on the overview) | http://localhost:3000 |
+| Alertmanager (firing alerts) | http://localhost:9093 |
 
 ## Metrics (T5)
 `prometheus/prometheus.yml` has **one job per service**, scraping `/metrics` every 5s. The three ingress replicas
@@ -23,6 +24,11 @@ are three targets of the `ingress` job, and `instance` is relabelled to the comp
 
 Prometheus only scrapes the compose containers. A service started on the host with `npm run dev` is not scraped;
 run it through compose (`docker compose -f infra/docker-compose.yml up -d --build <service>`) to see it in Grafana.
+
+## Alerts (#79)
+`prometheus/alerts.yml` holds the alert rules (service down, booking 5xx, DB slow, waiting room stalled, outbox lag,
+stuck saga, ...). Prometheus sends firing alerts to `alertmanager`, which only shows them unless PagerDuty is
+turned on. Setup and the full alert list: [`pagerduty/README.md`](pagerduty/README.md).
 
 ## Grafana
 Provisioned on startup, nothing to click:
@@ -85,3 +91,4 @@ in `grafana/dashboards/`. UI edits are not saved across restarts. Keep `"uid": "
 - [x] Prometheus scrapes every service, per-replica ingress (T5)
 - [x] Grafana datasource + FlashGate overview dashboard provisioned (T5)
 - [x] Full backpressure dashboard: queue vs admit rate vs DB latency, oversell, saga outcomes (T8)
+- [x] Prometheus alert rules + Alertmanager, PagerDuty receiver opt-in (#79)

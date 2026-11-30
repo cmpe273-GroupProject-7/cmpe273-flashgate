@@ -35,6 +35,11 @@ if grep -q '^INSTANA_AGENT_KEY=.' "$ENV_FILE"; then
   COMPOSE_FILES+=(-f "$RELEASE/infra/instana/docker-compose.instana.yml")
   echo "== Instana enabled"
 fi
+# PagerDuty (#79) is opt-in the same way: PAGERDUTY_ROUTING_KEY in the host .env makes Alertmanager page it.
+if grep -q '^PAGERDUTY_ROUTING_KEY=.' "$ENV_FILE"; then
+  COMPOSE_FILES+=(-f "$RELEASE/infra/pagerduty/docker-compose.pagerduty.yml")
+  echo "== PagerDuty alerting enabled"
+fi
 dc() {
   docker compose -p flashgate --env-file "$ENV_FILE" "${COMPOSE_FILES[@]}" "$@"
 }

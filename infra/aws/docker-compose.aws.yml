@@ -25,6 +25,7 @@ services:
   redis:      { <<: *restart, ports: !reset [] }
   kafka:      { <<: *restart, ports: !reset [] }
   prometheus: { <<: *restart, ports: !reset [] }
+  alertmanager: { <<: *restart, ports: !reset [] }
   postgres:
     <<: *restart
     ports: !reset []
