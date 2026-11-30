@@ -1,0 +1,112 @@
+# FlashGate alert rules (#79). Prometheus evaluates these every 5s and sends firing alerts to Alertmanager,
+# which pages PagerDuty when infra/pagerduty is enabled (see infra/pagerduty/README.md).
+#   severity=critical: a user-visible failure right now (pages on-call).
+#   severity=warning:  degraded or heading for trouble (PagerDuty low-urgency).
+# Metric names come from contracts/metrics.md and the services' own metrics; infra/test/alerting.test.js checks
+# that every name used here is really exported.
+groups:
+  - name: flashgate-availability
+    rules:
+      - alert: ServiceDown
+        expr: up{job!="prometheus"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} ({{ $labels.instance }}) is down"
+          description: "Prometheus could not scrape {{ $labels.instance }} for over 1 minute. Check `docker compose ps` and its logs."
+
+      - alert: AllIngressReplicasDown
+        expr: sum(up{job="ingress"}) == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "Every ingress replica is down: nobody can join the waiting room"
+          description: "All three ingress replicas behind the edge proxy have failed their scrape for 30 seconds."
+
+      - alert: BookingHighErrorRate
+        expr: |
+          sum(rate(http_request_duration_seconds_count{service="booking",status=~"5.."}[1m]))
+            / sum(rate(http_request_duration_seconds_count{service="booking"}[1m])) > 0.05
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Booking is failing {{ $value | humanizePercentage }} of requests with 5xx"
+          description: "More than 5% of booking requests returned 5xx for 2 minutes."
+
+      - alert: GatewayUpstreamErrors
+        expr: sum(rate(gateway_upstream_errors_total[1m])) > 1
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Gateway cannot reach booking ({{ $value | humanize }} errors/s)"
+          description: "Admitted users get errors when they try to reserve."
+
+  - name: flashgate-backpressure
+    rules:
+      - alert: DatabaseSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(db_query_duration_seconds_bucket{service=~"booking|inventory"}[1m]))) > 0.5
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Booking/inventory DB p95 is {{ $value | humanizeDuration }}"
+          description: "Admission is slowing the queue down because of it (T7 backpressure). Check Postgres load."
+
+      - alert: DatabaseErrors
+        expr: sum(rate(db_query_errors_total{service=~"booking|inventory"}[1m])) > 0.5
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Booking/inventory DB calls are failing ({{ $value | humanize }}/s)"
+          description: "Deadlocks, timeouts or an exhausted pool. Admission throttles while this lasts."
+
+      - alert: WaitingRoomStalled
+        expr: |
+          max by (event) (queue_depth) > 0
+            and on (event) sum by (event) (increase(admission_admitted_total[5m])) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Waiting room for {{ $labels.event }} is not moving"
+          description: "{{ $value }} users are queued but admission has let nobody in for 5 minutes."
+
+  - name: flashgate-booking-pipeline
+    rules:
+      - alert: OutboxLagging
+        expr: max(outbox_lag_seconds) > 30
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Outbox is {{ $value | humanizeDuration }} behind"
+          description: "Events are not reaching Kafka, so payments, confirmations and the read model are stuck. Check outbox-publisher and Kafka."
+
+      - alert: OutboxRowsSetAside
+        expr: max(outbox_failed_rows) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} outbox rows can never be published"
+          description: "Rows with failed_at set (unknown topic or bad payload) need a manual fix."
+
+      - alert: SagaStuck
+        expr: max(saga_oldest_in_progress_seconds) > 300
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "A booking has been waiting on payment for {{ $value | humanizeDuration }}"
+          description: "The saga should confirm or release every hold well within 5 minutes."
+
+      - alert: PaymentServiceNotAcceptingCharges
+        expr: max(saga_charges_unsent) > 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} payments are waiting to be sent to the payment service"
+          description: "The saga cannot hand charges to payment. Users are stuck at checkout until it recovers."
+
+      - alert: SagaAnomaly
+        expr: sum(increase(saga_outcomes_total{result="anomaly"}[5m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "The saga recorded an anomaly (a result it cannot reconcile)"
+          description: "Possible correctness problem, e.g. a payment succeeded for a hold that is gone. Check the oversell panel in the sale dashboard."

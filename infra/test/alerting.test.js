@@ -1,0 +1,51 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { compose, prometheus, readYaml, read, knownMetrics, metricsIn, INFRA } from './helpers.js';
+
+const rules = () => readYaml(INFRA, 'prometheus', 'alerts.yml').groups.flatMap((g) => g.rules);
+
+test('every alert has a severity PagerDuty understands and a summary', () => {
+  const names = new Set();
+  for (const r of rules()) {
+    assert.ok(r.alert, 'only alerting rules here');
+    assert.ok(!names.has(r.alert), `duplicate alert ${r.alert}`);
+    names.add(r.alert);
+    assert.ok(['critical', 'warning'].includes(r.labels?.severity), `${r.alert} needs severity critical|warning`);
+    assert.ok(r.annotations?.summary, `${r.alert} needs a summary (it is the PagerDuty incident title)`);
+  }
+});
+
+test('alerts only use metrics that FlashGate exports', async () => {
+  const known = await knownMetrics();
+  for (const r of rules()) {
+    for (const m of metricsIn(r.expr)) assert.ok(known.has(m), `${r.alert} uses unknown metric ${m}`);
+  }
+});
+
+test('Prometheus loads the rules and sends alerts to Alertmanager', () => {
+  const p = prometheus();
+  assert.deepEqual(p.rule_files, ['/etc/prometheus/alerts.yml']);
+  assert.deepEqual(p.alerting.alertmanagers[0].static_configs[0].targets, ['alertmanager:9093']);
+  const { prometheus: prom, alertmanager } = compose().services;
+  assert.ok(prom.volumes.includes('./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro'));
+  assert.ok(alertmanager, 'alertmanager is not in compose');
+  assert.ok(alertmanager.command.includes('--config.file=/etc/alertmanager/alertmanager.yml'));
+});
+
+test('the PagerDuty key never sits in a file in git', () => {
+  const pd = readYaml(INFRA, 'alertmanager', 'alertmanager.pagerduty.yml').receivers[0].pagerduty_configs[0];
+  assert.equal(pd.routing_key, undefined);
+  assert.equal(pd.routing_key_file, '/alertmanager/pagerduty-routing-key');
+  const override = readYaml(INFRA, 'pagerduty', 'docker-compose.pagerduty.yml').services.alertmanager;
+  assert.match(override.environment.PAGERDUTY_ROUTING_KEY, /^\$\{PAGERDUTY_ROUTING_KEY:\?/);
+  assert.match(override.command[0], /> \/alertmanager\/pagerduty-routing-key/);
+  assert.match(override.command[0], /--config\.file=\/etc\/alertmanager\/alertmanager\.pagerduty\.yml/);
+});
+
+test('deploy.sh adds the PagerDuty override only when the host .env has a routing key', () => {
+  const sh = read(INFRA, 'aws', 'deploy.sh');
+  assert.match(sh, /grep -q '\^PAGERDUTY_ROUTING_KEY=\.' "\$ENV_FILE"/);
+  assert.match(sh, /infra\/pagerduty\/docker-compose\.pagerduty\.yml/);
+  const aws = readYaml(INFRA, 'aws', 'docker-compose.aws.yml');
+  assert.ok(aws.services.alertmanager, 'alertmanager needs restart + no public port on AWS');
+});

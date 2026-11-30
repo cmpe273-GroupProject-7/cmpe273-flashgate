@@ -1,0 +1,11 @@
+# Default Alertmanager config (#79): alerts are grouped and shown at http://localhost:9093, but nothing is sent
+# anywhere. infra/pagerduty/docker-compose.pagerduty.yml swaps in alertmanager.pagerduty.yml to page PagerDuty.
+route:
+  receiver: none
+  group_by: [alertname, job]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+
+receivers:
+  - name: none

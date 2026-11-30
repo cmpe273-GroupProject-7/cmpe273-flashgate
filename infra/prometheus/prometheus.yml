@@ -6,6 +6,15 @@ global:
   scrape_interval: 5s
   evaluation_interval: 5s
 
+# Alert rules (#79) and where firing alerts go. PagerDuty is wired in Alertmanager (infra/pagerduty).
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [alertmanager:9093]
+
 scrape_configs:
   - job_name: prometheus
     static_configs:

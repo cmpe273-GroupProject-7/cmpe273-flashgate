@@ -55,6 +55,17 @@ services:
     ports: ["9090:9090"]
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    depends_on: [alertmanager]
+
+  # Receives Prometheus alerts (prometheus/alerts.yml, #79). UI at http://localhost:9093. Sends nothing by
+  # default; add infra/pagerduty/docker-compose.pagerduty.yml to page PagerDuty.
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    ports: ["9093:9093"]
+    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager]
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
 
   grafana:
     image: grafana/grafana:11.2.0

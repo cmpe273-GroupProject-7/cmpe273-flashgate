@@ -1,0 +1,15 @@
+# PagerDuty alerting (#79), opt-in. Points Alertmanager at alertmanager.pagerduty.yml, which pages a PagerDuty
+# service through the Events API v2.
+#   PAGERDUTY_ROUTING_KEY=... docker compose -f infra/docker-compose.yml -f infra/pagerduty/docker-compose.pagerduty.yml up -d
+# On AWS, deploy.sh adds this file by itself once PAGERDUTY_ROUTING_KEY is in /opt/flashgate/shared/.env.
+# The key is a secret: it lives in .env files only. The container copies it into a file in its own data
+# folder at start-up, because Alertmanager reads the key from a file (routing_key_file), not from the env.
+services:
+  alertmanager:
+    environment:
+      PAGERDUTY_ROUTING_KEY: ${PAGERDUTY_ROUTING_KEY:?set PAGERDUTY_ROUTING_KEY (PagerDuty service > Integrations > Events API v2)}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        umask 077 && printf '%s' "$$PAGERDUTY_ROUTING_KEY" > /alertmanager/pagerduty-routing-key &&
+        exec /bin/alertmanager --config.file=/etc/alertmanager/alertmanager.pagerduty.yml --storage.path=/alertmanager

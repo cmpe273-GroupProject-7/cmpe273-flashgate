@@ -1,0 +1,23 @@
+# Alertmanager config with PagerDuty (#79). Used only through infra/pagerduty/docker-compose.pagerduty.yml.
+# The Events API v2 integration key is read from a file the container writes from $PAGERDUTY_ROUTING_KEY at
+# start-up, so it is never stored in git.
+route:
+  receiver: pagerduty
+  group_by: [alertname, job]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+
+receivers:
+  - name: pagerduty
+    pagerduty_configs:
+      - routing_key_file: /alertmanager/pagerduty-routing-key
+        send_resolved: true
+        # PagerDuty severities are critical | error | warning | info; ours are critical | warning.
+        severity: '{{ if .CommonLabels.severity }}{{ .CommonLabels.severity }}{{ else }}error{{ end }}'
+        client: FlashGate Alertmanager
+        description: '{{ .CommonAnnotations.summary }}'
+        details:
+          firing: '{{ .Alerts.Firing | len }}'
+          description: '{{ .CommonAnnotations.description }}'
+          instances: '{{ range .Alerts }}{{ .Labels.instance }} {{ end }}'
