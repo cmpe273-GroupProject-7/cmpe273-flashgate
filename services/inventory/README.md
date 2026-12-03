@@ -41,12 +41,15 @@ Admission's lease (`POST /admission/release`) is not released yet; that needs th
 not store, so it waits for integration (leases also expire on their own after `ADMIT_LEASE_SECONDS`).
 
 ## API (internal: booking and saga call it; not routed through the gateway)
+The full contract is `contracts/openapi/inventory.yaml`; `infra/test/inventory-contract.test.js` fails if a route,
+error code or limit here changes without it.
+
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
 | POST | `/inventory/holds` | `{ eventId, userId, quantity (1-4), holdId (uuid), ttlSeconds?, idempotencyKey? }` | `201` new hold, `200` same `holdId` replayed | `400 bad_request`, `404 event_not_found`, `409 sold_out`, `409 idempotency_key_conflict` |
-| GET | `/inventory/holds/{holdId}` | | `200` | `404 hold_not_found` |
-| POST | `/inventory/holds/{holdId}/confirm` | `{ paymentId? }` | `200` (idempotent) | `404`, `409 hold_not_active` (released/expired), `409 hold_expired` |
-| POST | `/inventory/holds/{holdId}/release` | `{ reason?: PAYMENT_FAILED \| PAYMENT_TIMEOUT \| EXPIRED \| CANCELLED }` | `200` (idempotent) | `404`, `409 hold_confirmed` |
+| GET | `/inventory/holds/{holdId}` | | `200` | `400 bad_request`, `404 hold_not_found` |
+| POST | `/inventory/holds/{holdId}/confirm` | `{ paymentId? }` | `200` (idempotent) | `400 bad_request`, `404 hold_not_found`, `409 hold_not_active` (released/expired), `409 hold_expired` |
+| POST | `/inventory/holds/{holdId}/release` | `{ reason?: PAYMENT_FAILED \| PAYMENT_TIMEOUT \| EXPIRED \| CANCELLED }` | `200` (idempotent) | `400 bad_request`, `404 hold_not_found`, `409 hold_confirmed` |
 
 Hold / get / confirm return `{ holdId, eventId, userId, status, ticketIds, expiresAt }`. Confirm also writes the
 hold's single `bookings` row (`CONFIRMED`, `payment_id`) in the same transaction and adds `bookingId` and `paymentId`
@@ -98,3 +101,4 @@ files one at a time (`--test-concurrency=1`).
 - [x] Tests: 1000 holds on 500 seats -> exactly 500, all-or-nothing, replay, confirm/release race, bookings row, metrics
 - [x] Hold expiry worker + `inventory-released` outbox row on every release (J4)
 - [x] Metrics & dashboard panel: DB p95, errors/s and in-flight on the FlashGate overview dashboard (T5)
+- [x] Internal API contract (`contracts/openapi/inventory.yaml`), kept in sync with the code by an infra test
