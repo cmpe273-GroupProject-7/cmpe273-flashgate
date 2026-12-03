@@ -17,6 +17,9 @@ paths:
   /bookings/reserve:
     post:
       summary: Hold tickets (requires admission token; single use)
+      description: >-
+        With a session cookie (contracts/session.md, #77) the signed-in user is the userId, whatever the body says,
+        and the token must belong to them. With AUTH_REQUIRED=true a session is required on every /bookings call.
       parameters:
         - { name: Authorization, in: header, required: true, schema: { type: string }, description: 'Bearer <admission token>' }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
@@ -35,6 +38,8 @@ paths:
                 type: object
                 properties: { holdId: { type: string }, ticketIds: { type: array, items: { type: string } }, expiresAt: { type: string, format: date-time } }
         '400': { description: 'bad body or missing Idempotency-Key (bad_request)' }
+        '401': { description: 'bad or expired admission token (invalid_token, token_expired), or no session with AUTH_REQUIRED (sign_in_required)' }
+        '403': { description: 'token is for another user or event (wrong_user_or_event)' }
         '404': { description: 'unknown event (event_not_found)' }
         '409': { description: 'sold out (sold_out) / token already used / Idempotency-Key reused for a different reservation (idempotency_key_conflict)' }
         '503': { description: 'inventory unreachable (inventory_unavailable); safe to retry with the same Idempotency-Key' }
@@ -54,7 +59,8 @@ paths:
       responses:
         '202': { description: payment started }
         '400': { description: 'paymentMethod or Idempotency-Key missing (bad_request)' }
-        '404': { description: hold not found }
+        '401': { description: 'no session with AUTH_REQUIRED (sign_in_required)' }
+        '404': { description: "hold not found, or another signed-in user's hold" }
         '409': { description: hold is not HELD (already paid, released or expired) }
   /bookings/{holdId}:
     get:
@@ -67,6 +73,8 @@ paths:
               schema:
                 type: object
                 properties: { holdId: { type: string }, status: { type: string, enum: [HELD, PAYMENT_PENDING, CONFIRMED, RELEASED, EXPIRED] } }
+        '401': { description: 'no session with AUTH_REQUIRED (sign_in_required)' }
+        '404': { description: "hold not found, or another signed-in user's hold" }
 # Internal (booking <-> inventory), not exposed through the gateway:
 #   POST /inventory/holds           { eventId, userId, quantity, holdId, ttlSeconds }
 #   POST /inventory/holds/{id}/confirm   { paymentId? }   optional; stored on the booking

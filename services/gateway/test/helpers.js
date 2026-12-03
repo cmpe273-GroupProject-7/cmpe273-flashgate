@@ -53,3 +53,9 @@ export function stubBooking({ delayMs = 0 } = {}) {
   });
   return { calls, ...listen(app) };
 }
+
+/** Records every code instead of emailing it; `fail` makes the next send throw. */
+export function fakeMailer() {
+  const sent = [];
+  return { sent, fail: false, async sendCode(email, code, ttl) { if (this.fail) throw new Error('smtp down'); sent.push({ email, code, ttl }); } };
+}

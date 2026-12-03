@@ -53,3 +53,10 @@ test('CloudFormation opens only 80 and 443 and the deploy role is limited to the
   assert.match(cfn, /Default: cmpe273-GroupProject-7@325491536\/cmpe273-flashgate@1435145709/);
   assert.match(cfn, /Key: Name, Value: flashgate \}\]\n\s+UserData/, 'release.sh finds the host by Name=flashgate');
 });
+
+test('sign-in on AWS (#77): the cookie is Secure, and deploy.sh makes a session secret once', () => {
+  assert.equal(aws().services.gateway.environment.COOKIE_SECURE, 'true');
+  const sh = read(INFRA, 'aws', 'deploy.sh');
+  assert.match(sh, /if ! grep -q '\^SESSION_SECRET=\.' "\$ENV_FILE"; then\n\s+echo "SESSION_SECRET=\$\(openssl rand -hex 32\)" >> "\$ENV_FILE"/);
+  assert.doesNotMatch(read(INFRA, 'aws', 'docker-compose.aws.yml'), /AUTH_DEV_CODES/, 'never return codes in responses on AWS');
+});

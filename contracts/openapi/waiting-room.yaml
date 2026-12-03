@@ -4,14 +4,17 @@ paths:
   /queue/join:
     post:
       summary: Join the waiting room for an event (idempotent per user+event)
+      description: >-
+        With a session cookie (contracts/session.md, #77) the signed-in user joins and the body's userId is ignored
+        (it may be left out). With AUTH_REQUIRED=true a session is required.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [eventId, userId]
-              properties: { eventId: { type: string }, userId: { type: string } }
+              required: [eventId]
+              properties: { eventId: { type: string }, userId: { type: string, description: 'required unless signed in' } }
       responses:
         '200':
           description: Joined (or already in queue)
@@ -22,6 +25,8 @@ paths:
                 properties:
                   queueToken: { type: string, description: opaque }
                   position: { type: integer }
+        '400': { description: 'bad eventId or userId (bad_request)' }
+        '401': { description: 'no session with AUTH_REQUIRED (sign_in_required)' }
   /queue/status:
     get:
       summary: Poll queue status

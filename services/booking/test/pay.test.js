@@ -111,3 +111,25 @@ test('expired, released and unknown holds cannot be paid', async (t) => {
     }
   } finally { await cleanup(deps, ev); }
 });
+
+test('with X-User-Id (signed in), only the owner can pay for or look at a hold; others get 404', async (t) => {
+  if (skipIfDown(t)) return;
+  const ev = await seedEvent(deps.pool);
+  try {
+    const { userId, holdId } = await newHold(ev, 'alice');
+    const mallory = ev.user('mallory');
+
+    const peek = await call(stack.booking.base, 'GET', `/bookings/${holdId}`, { userId: mallory });
+    assert.deepEqual([peek.status, peek.body.error], [404, 'hold_not_found'], 'same answer as a hold that does not exist');
+    const steal = await pay(stack.booking.base, holdId, { paymentMethod: 'tok_visa' }, 'pay-mallory', mallory);
+    assert.deepEqual([steal.status, steal.body.error], [404, 'hold_not_found']);
+    assert.equal(await holdStatus(holdId), 'HELD', 'nothing changed');
+    assert.equal((await paymentEvents(holdId)).length, 0);
+
+    const own = await call(stack.booking.base, 'GET', `/bookings/${holdId}`, { userId });
+    assert.deepEqual([own.status, own.body], [200, { holdId, status: 'HELD' }]);
+    assert.equal((await pay(stack.booking.base, holdId, { paymentMethod: 'tok_visa' }, 'pay-owner', userId)).status, 202);
+    const retry = await pay(stack.booking.base, holdId, { paymentMethod: 'tok_visa' }, 'pay-owner', mallory);
+    assert.equal(retry.status, 404, "a replay is not a way around the check: mallory cannot see alice's payment either");
+  } finally { await cleanup(deps, ev); }
+});

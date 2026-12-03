@@ -1,0 +1,72 @@
+openapi: 3.0.3
+info:
+  title: FlashGate Sign-in API (gateway, #77)
+  version: 1.0.0
+  description: >-
+    Passwordless sign-in with an emailed one-time code. No passwords are stored anywhere. Codes are 6 digits, kept
+    in Redis only as an HMAC (never the code itself) for AUTH_CODE_TTL_SECONDS (600 s), single use, and burned after
+    5 wrong tries. One email gets at most 1 code per 30 s and 5 per hour; one IP at most 20 requests per 10 minutes.
+    A successful verify sets the session cookie described in contracts/session.md.
+paths:
+  /auth/code:
+    post:
+      summary: Email a one-time sign-in code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties: { email: { type: string, format: email } }
+      responses:
+        '202':
+          description: >-
+            Code sent. devCode is only present when AUTH_DEV_CODES=true (local development and scripts); it is
+            off by default and never set in production.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { sent: { type: boolean }, expiresInSeconds: { type: integer }, devCode: { type: string } }
+        '400': { description: 'not a valid email address (bad_request)' }
+        '429': { description: 'too many codes for this email or IP (rate_limited); Retry-After says when to try again' }
+        '503': { description: 'the email could not be sent (mail_unavailable); no code was kept, so asking again is fine' }
+  /auth/verify:
+    post:
+      summary: Exchange the code for a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code]
+              properties: { email: { type: string }, code: { type: string, pattern: '^[0-9]{6}$' } }
+      responses:
+        '200':
+          description: Signed in. Sets the fg_session cookie (contracts/session.md).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { userId: { type: string }, email: { type: string } }
+        '400': { description: 'missing or malformed email or code (bad_request)' }
+        '401': { description: 'wrong, expired or already used code (invalid_code); the same answer for all three' }
+        '429': { description: 'too many wrong codes; the code is burned, request a new one (too_many_attempts)' }
+  /auth/me:
+    get:
+      summary: Who is signed in
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { userId: { type: string }, email: { type: string } }
+        '401': { description: 'no valid session (not_signed_in)' }
+  /auth/logout:
+    post:
+      summary: Sign out (clears the session cookie)
+      responses:
+        '204': { description: signed out }

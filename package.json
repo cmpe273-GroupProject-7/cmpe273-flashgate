@@ -21,6 +21,7 @@
     "down": "docker compose -f infra/docker-compose.yml down -v",
     "check:fifo": "node infra/scripts/check-fifo.mjs",
     "check:booking": "node infra/scripts/check-booking.mjs",
+    "check:signin": "node infra/scripts/check-signin.mjs",
     "verify:load": "node infra/scripts/verify-load.mjs"
   }
 }

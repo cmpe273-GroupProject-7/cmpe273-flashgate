@@ -16,6 +16,11 @@ if [ ! -f "$ENV_FILE" ]; then
     echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 12)"
   } > "$ENV_FILE"
 fi
+# Added with sign-in (#77): hosts whose .env predates it get a session secret on their next deploy. Generated
+# once and kept, so a redeploy does not sign everybody out.
+if ! grep -q '^SESSION_SECRET=.' "$ENV_FILE"; then
+  echo "SESSION_SECRET=$(openssl rand -hex 32)" >> "$ENV_FILE"
+fi
 
 # Public address: CUSTOM_DOMAIN from .env if set (its DNS must point at the Elastic IP), else <ip>.sslip.io.
 CUSTOM_DOMAIN=$(sed -n 's/^CUSTOM_DOMAIN=//p' "$ENV_FILE")

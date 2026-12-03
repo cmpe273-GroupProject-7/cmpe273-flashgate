@@ -8,7 +8,7 @@ Issued by **admission**, verified by **gateway**. Proves a user reached the fron
 | Claim | Meaning |
 |---|---|
 | `iss` | `flashgate-admission` |
-| `sub` | userId the token is bound to (gateway rejects if the request's user differs) |
+| `sub` | userId the token is bound to (gateway rejects if the request's user differs). With sign-in (`session.md`, #77) the request's user is the signed-in user, so a token only works for the person who waited in line |
 | `eid` | eventId the token is valid for |
 | `qt` | the opaque queue token the user held in the waiting room |
 | `seq` | the user's global sequence number (useful for FIFO verification in tests) |

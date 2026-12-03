@@ -1,17 +1,40 @@
-import { createApp, log } from '@flashgate/common';
+import {
+  createApp, log, DEFAULT_SESSION_SECRET, sessionFromRequest, sessionCookie, clearSessionCookie,
+} from '@flashgate/common';
 import { AdmissionGuard, GatewayError } from './guard.js';
+import { AuthService } from './auth.js';
+import { consoleMailer } from './mailer.js';
 
 const SERVICE = 'gateway';
 
 /**
- * Build the gateway HTTP app: the only way into booking (the edge proxy sends /bookings here).
+ * Build the gateway HTTP app: the only way into booking (the edge proxy sends /bookings here), and the home of
+ * passwordless sign-in (/auth/*, #77).
  * Reserve needs a valid, single-use admission token; pay and status use the holdId and are passed straight through.
- * Separate from index.js so tests can inject Redis and point at a stub booking service.
- * @param {{ redis: import('ioredis').Redis, secret: string, bookingUrl: string, bookingTimeoutMs?: number }} deps
+ * Separate from index.js so tests can inject Redis, a fake mailer and a stub booking service.
+ * @param {{ redis: import('ioredis').Redis, secret: string, bookingUrl: string, bookingTimeoutMs?: number,
+ *           sessionSecret?: string, sessionTtlSeconds?: number, cookieSecure?: boolean, mailer?: object,
+ *           devCodes?: boolean, authLimits?: object, authRequired?: boolean }} deps
  */
-export function buildApp({ redis, secret, bookingUrl, bookingTimeoutMs = 5000 }) {
+export function buildApp({
+  redis, secret, bookingUrl, bookingTimeoutMs = 5000, authRequired = false,
+  sessionSecret = DEFAULT_SESSION_SECRET, sessionTtlSeconds = 43200, cookieSecure = false,
+  mailer = consoleMailer(), devCodes = false, authLimits,
+}) {
   const { app, registry, client } = createApp(SERVICE);
+  // Requests arrive through the edge proxy (and Caddy on AWS), all on private addresses. Trusting only those
+  // makes req.ip the real client for the per-IP limit, and a client cannot fake it with its own X-Forwarded-For.
+  app.set('trust proxy', 'loopback, linklocal, uniquelocal');
   const guard = new AdmissionGuard(redis, { secret });
+  const auth = new AuthService(redis, { secret: sessionSecret, mailer, devCodes, limits: authLimits, sessionTtlSeconds });
+  const sessionOf = (req) => sessionFromRequest(req, { secret: sessionSecret });
+
+  const authRequests = new client.Counter({
+    name: 'gateway_auth_requests_total',
+    help: 'Sign-in requests by step (code, verify) and outcome (sent, signed_in, rate_limited, invalid_code, ...)',
+    labelNames: ['step', 'outcome'],
+    registers: [registry],
+  });
 
   const checks = new client.Counter({
     name: 'gateway_admission_checks_total',
@@ -30,7 +53,10 @@ export function buildApp({ redis, secret, bookingUrl, bookingTimeoutMs = 5000 })
     try {
       await fn(req, res);
     } catch (err) {
-      if (err instanceof GatewayError) return res.status(err.status).json({ error: err.code, message: err.message });
+      if (err instanceof GatewayError) {
+        if (err.retryAfter) res.set('Retry-After', String(err.retryAfter));
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
       log(SERVICE, 'error', 'unhandled', { message: err.message });
       if (!res.headersSent) res.status(500).json({ error: 'internal_error' });
     }
@@ -59,11 +85,66 @@ export function buildApp({ redis, secret, bookingUrl, bookingTimeoutMs = 5000 })
     res.status(upstream.status).send(body);
   }
 
+  /** Run one sign-in step and count how it ended. */
+  const counted = (step, okOutcome, fn) => handle(async (req, res) => {
+    try {
+      await fn(req, res);
+      authRequests.inc({ step, outcome: okOutcome });
+    } catch (err) {
+      authRequests.inc({ step, outcome: err instanceof GatewayError ? err.code : 'error' });
+      throw err;
+    }
+  });
+
+  app.post('/auth/code', counted('code', 'sent', async (req, res) => {
+    res.status(202).json(await auth.requestCode(req.body?.email, req.ip));
+  }));
+
+  // Only JSON bodies are read (express.json), so a form on another site cannot post a code here, and a
+  // cross-site fetch with JSON needs a CORS preflight this service never approves.
+  app.post('/auth/verify', counted('verify', 'signed_in', async (req, res) => {
+    const { userId, email, token } = await auth.verifyCode(req.body?.email, req.body?.code);
+    res.set('Cache-Control', 'no-store');
+    res.set('Set-Cookie', sessionCookie(token, { ttlSeconds: sessionTtlSeconds, secure: cookieSecure }));
+    res.json({ userId, email });
+  }));
+
+  app.get('/auth/me', (req, res) => {
+    const session = sessionOf(req);
+    res.set('Cache-Control', 'no-store');
+    if (!session) return res.status(401).json({ error: 'not_signed_in' });
+    res.json({ userId: session.sub, email: session.email });
+  });
+
+  app.post('/auth/logout', (req, res) => {
+    res.set('Set-Cookie', clearSessionCookie({ secure: cookieSecure }));
+    res.status(204).end();
+  });
+
   const idempotencyHeader = (req) => (req.get('Idempotency-Key') ? { 'Idempotency-Key': req.get('Idempotency-Key') } : {});
+
+  /**
+   * Who is booking (contracts/session.md): the signed-in user when there is a session. With AUTH_REQUIRED a
+   * request without one stops here with 401, before the admission token is looked at, so it is not burned.
+   * Returns the X-User-Id header for booking, which trusts it because only the gateway can reach booking.
+   */
+  function bookingUser(req) {
+    const session = sessionOf(req);
+    if (!session) {
+      if (authRequired) throw new GatewayError(401, 'sign_in_required', 'sign in first');
+      return {};
+    }
+    return { 'X-User-Id': session.sub };
+  }
 
   app.post('/bookings/reserve', handle(async (req, res) => {
     let result;
+    let user;
     try {
+      user = bookingUser(req);
+      // The signed-in user replaces whatever userId the body names, so the token's sub must be that user
+      // (403 wrong_user_or_event otherwise): a token copied from someone else is useless.
+      if (user['X-User-Id'] && req.body && typeof req.body === 'object') req.body = { ...req.body, userId: user['X-User-Id'] };
       result = await guard.check({
         authorization: req.get('Authorization'),
         idempotencyKey: req.get('Idempotency-Key'),
@@ -77,18 +158,21 @@ export function buildApp({ redis, secret, bookingUrl, bookingTimeoutMs = 5000 })
     // Booking trusts these: only the gateway can reach it. seq lets booking record admission order (FIFO proof).
     await forward(req, res, '/bookings/reserve', {
       ...idempotencyHeader(req),
+      ...user,
       'X-Admission-Jti': result.claims.jti,
       'X-Admission-Seq': String(result.claims.seq),
     });
   }));
 
   app.post('/bookings/:holdId/pay', handle(async (req, res) => {
-    await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}/pay`, idempotencyHeader(req));
+    const user = bookingUser(req);
+    await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}/pay`, { ...idempotencyHeader(req), ...user });
   }));
 
   app.get('/bookings/:holdId', handle(async (req, res) => {
-    await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}`);
+    const user = bookingUser(req);
+    await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}`, user);
   }));
 
-  return { app, guard };
+  return { app, guard, auth };
 }

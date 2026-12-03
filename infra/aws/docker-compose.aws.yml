@@ -44,7 +44,8 @@ services:
 
   proxy:            { ports: !reset [] }
   admission:        { ports: !reset [] }
-  gateway:          { ports: !reset [] }
+  # HTTPS only on AWS (Caddy), so the session cookie gets Secure.
+  gateway:          { ports: !reset [], environment: { COOKIE_SECURE: "true" } }
   booking:          { ports: !reset [] }
   inventory:        { ports: !reset [] }
   saga:             { ports: !reset [] }

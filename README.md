@@ -45,8 +45,9 @@ npm run up               # or: build and run everything in Docker
 
 Every service exposes `/healthz` and `/metrics`.
 
-Under `npm run up`, clients use only the proxy: open **http://localhost:8080** for the UI; `/queue/*` -> ingress replicas, `/bookings` -> gateway, `/events` -> query, everything else -> the built React app.
+Under `npm run up`, clients use only the proxy: open **http://localhost:8080** for the UI; `/queue/*` -> ingress replicas, `/bookings` and `/auth/*` -> gateway, `/events` -> query, everything else -> the built React app.
 `npm run check:fifo` proves FIFO across the ingress replicas through the proxy (see `infra/nginx/README.md`).
 `npm run check:booking` proves a real admission token gets a user from the waiting room into booking (I1, see `services/gateway/README.md`).
-If host port 8080 is taken, publish the proxy elsewhere and set `PROXY_URL` (e.g. `PROXY_URL=http://localhost:8088`) for either check.
+`npm run check:signin` proves passwordless sign-in end to end (#77; start the stack with `AUTH_DEV_CODES=true`). Sign-in is optional unless `AUTH_REQUIRED=true`.
+If host port 8080 is taken, publish the proxy elsewhere and set `PROXY_URL` (e.g. `PROXY_URL=http://localhost:8088`) for any of the checks.
 Grafana at http://localhost:3000 opens on the **FlashGate overview** dashboard; Prometheus scrapes every service (see `infra/README.md`).
