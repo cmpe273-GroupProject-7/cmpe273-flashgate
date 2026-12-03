@@ -101,11 +101,13 @@ export class InventoryStore {
   /**
    * Run `fn` in a transaction, timed as `operation`. Business outcomes (sold out, not found, ...) still roll
    * back but are not counted in db_query_errors_total: admission reads that counter as DB distress.
+   * Every transaction here only touches Postgres, so a deadlock victim (e.g. hold vs. a schema migration or another
+   * replica's expiry run) is retried instead of surfacing as a 503.
    */
   async #run(operation, fn) {
     const out = await this.track(operation, async () => {
       try {
-        return await withTransaction(this.pool, fn);
+        return await withTransaction(this.pool, fn, { retries: 3 });
       } catch (err) {
         if (err instanceof InventoryError) return err;
         throw err;

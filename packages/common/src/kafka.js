@@ -105,6 +105,7 @@ export const DEFAULT_PARTITIONS = 3;
  */
 export async function ensureTopics(kafka, specs, {
   partitions = Number(process.env.KAFKA_TOPIC_PARTITIONS ?? DEFAULT_PARTITIONS),
+  metadataWaitMs = 5000,
 } = {}) {
   const want = new Map(specs.map(({ topic, partitions: p }) => [topic, p ?? partitions]));
   for (const [topic, count] of want) {
@@ -126,7 +127,13 @@ export async function ensureTopics(kafka, specs, {
         // Another service grew it at the same moment ("already has N partitions"); the check below decides.
         if (err.type !== 'INVALID_PARTITIONS') throw err;
       }
-      const still = short(await counts());
+      // When another service did the grow, this broker's metadata can lag behind it for a moment, so poll
+      // briefly before deciding the topic really is short.
+      let still = short(await counts());
+      for (let waited = 0; still.length > 0 && waited < metadataWaitMs; waited += 100) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        still = short(await counts());
+      }
       if (still.length > 0) throw new Error(`topics still below their partition count: ${still.map(([t]) => t).join(', ')}`);
     }
   } finally {

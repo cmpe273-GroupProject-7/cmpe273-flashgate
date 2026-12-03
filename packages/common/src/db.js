@@ -31,12 +31,30 @@ export function createPool({
 /**
  * Run `fn(client)` inside BEGIN ... COMMIT on one pooled connection. Any throw rolls back and is rethrown.
  * A connection whose ROLLBACK fails is destroyed rather than returned to the pool.
+ * With `retries`, a transaction Postgres aborts as a deadlock victim (40P01) or serialization failure (40001) is run
+ * again from the start, up to that many more times. Only use it when `fn` touches nothing but the database.
  * @template T
  * @param {import('pg').Pool} pool
  * @param {(client: import('pg').PoolClient) => Promise<T>} fn
+ * @param {{ retries?: number }} [opts]
  * @returns {Promise<T>}
  */
-export async function withTransaction(pool, fn) {
+export async function withTransaction(pool, fn, { retries = 0 } = {}) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await runTransaction(pool, fn);
+    } catch (err) {
+      if (attempt >= retries || !RETRYABLE.has(err?.code)) throw err;
+      // Small random pause so the two sides of a deadlock don't collide again straight away.
+      await new Promise((resolve) => setTimeout(resolve, 10 + Math.random() * 40 * (attempt + 1)));
+    }
+  }
+}
+
+// Postgres aborted the transaction to break a deadlock or a serialization conflict; running it again is safe.
+const RETRYABLE = new Set(['40P01', '40001']);
+
+async function runTransaction(pool, fn) {
   const client = await pool.connect();
   let broken = false;
   try {
