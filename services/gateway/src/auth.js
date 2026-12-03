@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomInt } from 'node:crypto';
-import { normalizeEmail, log } from '@flashgate/common';
+import { normalizeEmail, userIdForEmail, signSession, log } from '@flashgate/common';
 import { GatewayError } from './guard.js';
 
 /**
@@ -57,20 +57,37 @@ redis.call('EXPIRE', KEYS[4], ARGV[7])
 return {'ok', 0}
 `;
 
+// KEYS: code. ARGV: hmac of the given code, max attempts. Compare and burn in one step, so a correct code works
+// exactly once and parallel guesses cannot get more than maxAttempts tries between them.
+const VERIFY_CODE = `
+if redis.call('EXISTS', KEYS[1]) == 0 then return 'invalid_code' end
+if redis.call('HGET', KEYS[1], 'hmac') == ARGV[1] then
+  redis.call('DEL', KEYS[1])
+  return 'ok'
+end
+if redis.call('HINCRBY', KEYS[1], 'attempts', 1) >= tonumber(ARGV[2]) then
+  redis.call('DEL', KEYS[1])
+  return 'too_many_attempts'
+end
+return 'invalid_code'
+`;
+
 export class AuthService {
   /**
    * @param {import('ioredis').Redis} redis
    * @param {{ secret: string, mailer: { sendCode(email: string, code: string, ttlSeconds: number): Promise<unknown> },
-   *           devCodes?: boolean, limits?: Partial<typeof LIMITS> }} opts
+   *           devCodes?: boolean, limits?: Partial<typeof LIMITS>, sessionTtlSeconds?: number }} opts
    */
-  constructor(redis, { secret, mailer, devCodes = false, limits = {} }) {
+  constructor(redis, { secret, mailer, devCodes = false, limits = {}, sessionTtlSeconds = 43200 }) {
     if (!secret) throw new Error('auth needs a session secret');
     this.redis = redis;
     this.secret = secret;
     this.mailer = mailer;
     this.devCodes = devCodes;
     this.limits = { ...LIMITS, ...limits };
+    this.sessionTtlSeconds = sessionTtlSeconds;
     redis.defineCommand('authRequestCode', { numberOfKeys: 4, lua: REQUEST_CODE });
+    redis.defineCommand('authVerifyCode', { numberOfKeys: 1, lua: VERIFY_CODE });
   }
 
   /** The HMAC stored in place of the code. Bound to the email, so a code only works for the address it was sent to. */
@@ -101,5 +118,21 @@ export class AuthService {
       throw new GatewayError(503, 'mail_unavailable', 'could not send the sign-in email, try again shortly');
     }
     return { sent: true, expiresInSeconds: L.codeTtlSeconds, ...(this.devCodes ? { devCode: code } : {}) };
+  }
+
+  /**
+   * Trade a code for a session. Wrong, expired and already used codes all get the same 401, so the answer
+   * does not tell a guesser which it was. Returns { userId, email, token }.
+   */
+  async verifyCode(rawEmail, code) {
+    const email = normalizeEmail(rawEmail);
+    if (email.length > 254 || !EMAIL.test(email) || typeof code !== 'string' || !/^[0-9]{6}$/.test(code)) {
+      throw new GatewayError(400, 'bad_request', 'email and a 6-digit code are required');
+    }
+    const outcome = await this.redis.authVerifyCode(authKeys(email).code, this.codeHmac(email, code), this.limits.maxAttempts);
+    if (outcome === 'too_many_attempts') throw new GatewayError(429, 'too_many_attempts', 'too many wrong codes, ask for a new one');
+    if (outcome !== 'ok') throw new GatewayError(401, 'invalid_code', 'wrong or expired code');
+    const token = signSession({ email }, { secret: this.secret, ttlSeconds: this.sessionTtlSeconds });
+    return { userId: userIdForEmail(email), email, token };
   }
 }

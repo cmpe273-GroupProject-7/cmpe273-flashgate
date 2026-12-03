@@ -13,6 +13,9 @@ const { app } = buildApp({
   bookingUrl: env('BOOKING_URL', 'http://localhost:3004'),
   bookingTimeoutMs: Number(env('BOOKING_TIMEOUT_MS', '5000')),
   sessionSecret: env('SESSION_SECRET', 'dev-only-session-secret'),
+  sessionTtlSeconds: Number(env('SESSION_TTL_SECONDS', '43200')),
+  // true behind HTTPS (AWS): the browser then only sends the session cookie over TLS.
+  cookieSecure: env('COOKIE_SECURE', 'false') === 'true',
   // No SMTP_URL: codes are written to this service's log (local development only).
   mailer: createMailer({ smtpUrl: process.env.SMTP_URL || undefined, from: process.env.MAIL_FROM || undefined }),
   devCodes: env('AUTH_DEV_CODES', 'false') === 'true',

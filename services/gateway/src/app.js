@@ -1,4 +1,6 @@
-import { createApp, log, DEFAULT_SESSION_SECRET } from '@flashgate/common';
+import {
+  createApp, log, DEFAULT_SESSION_SECRET, sessionFromRequest, sessionCookie, clearSessionCookie,
+} from '@flashgate/common';
 import { AdmissionGuard, GatewayError } from './guard.js';
 import { AuthService } from './auth.js';
 import { consoleMailer } from './mailer.js';
@@ -11,18 +13,21 @@ const SERVICE = 'gateway';
  * Reserve needs a valid, single-use admission token; pay and status use the holdId and are passed straight through.
  * Separate from index.js so tests can inject Redis, a fake mailer and a stub booking service.
  * @param {{ redis: import('ioredis').Redis, secret: string, bookingUrl: string, bookingTimeoutMs?: number,
- *           sessionSecret?: string, mailer?: object, devCodes?: boolean, authLimits?: object }} deps
+ *           sessionSecret?: string, sessionTtlSeconds?: number, cookieSecure?: boolean, mailer?: object,
+ *           devCodes?: boolean, authLimits?: object }} deps
  */
 export function buildApp({
   redis, secret, bookingUrl, bookingTimeoutMs = 5000,
-  sessionSecret = DEFAULT_SESSION_SECRET, mailer = consoleMailer(), devCodes = false, authLimits,
+  sessionSecret = DEFAULT_SESSION_SECRET, sessionTtlSeconds = 43200, cookieSecure = false,
+  mailer = consoleMailer(), devCodes = false, authLimits,
 }) {
   const { app, registry, client } = createApp(SERVICE);
   // Requests arrive through the edge proxy (and Caddy on AWS), all on private addresses. Trusting only those
   // makes req.ip the real client for the per-IP limit, and a client cannot fake it with its own X-Forwarded-For.
   app.set('trust proxy', 'loopback, linklocal, uniquelocal');
   const guard = new AdmissionGuard(redis, { secret });
-  const auth = new AuthService(redis, { secret: sessionSecret, mailer, devCodes, limits: authLimits });
+  const auth = new AuthService(redis, { secret: sessionSecret, mailer, devCodes, limits: authLimits, sessionTtlSeconds });
+  const sessionOf = (req) => sessionFromRequest(req, { secret: sessionSecret });
 
   const authRequests = new client.Counter({
     name: 'gateway_auth_requests_total',
@@ -94,6 +99,27 @@ export function buildApp({
   app.post('/auth/code', counted('code', 'sent', async (req, res) => {
     res.status(202).json(await auth.requestCode(req.body?.email, req.ip));
   }));
+
+  // Only JSON bodies are read (express.json), so a form on another site cannot post a code here, and a
+  // cross-site fetch with JSON needs a CORS preflight this service never approves.
+  app.post('/auth/verify', counted('verify', 'signed_in', async (req, res) => {
+    const { userId, email, token } = await auth.verifyCode(req.body?.email, req.body?.code);
+    res.set('Cache-Control', 'no-store');
+    res.set('Set-Cookie', sessionCookie(token, { ttlSeconds: sessionTtlSeconds, secure: cookieSecure }));
+    res.json({ userId, email });
+  }));
+
+  app.get('/auth/me', (req, res) => {
+    const session = sessionOf(req);
+    res.set('Cache-Control', 'no-store');
+    if (!session) return res.status(401).json({ error: 'not_signed_in' });
+    res.json({ userId: session.sub, email: session.email });
+  });
+
+  app.post('/auth/logout', (req, res) => {
+    res.set('Set-Cookie', clearSessionCookie({ secure: cookieSecure }));
+    res.status(204).end();
+  });
 
   const idempotencyHeader = (req) => (req.get('Idempotency-Key') ? { 'Idempotency-Key': req.get('Idempotency-Key') } : {});
 

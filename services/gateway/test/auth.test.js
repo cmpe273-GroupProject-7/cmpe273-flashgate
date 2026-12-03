@@ -3,15 +3,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { buildApp } from '../src/app.js';
 import { authKeys, ipKey, emailHash, LIMITS } from '../src/auth.js';
-import { tryConnect, listen, REDIS_URL } from './helpers.js';
+import { tryConnect, listen, fakeMailer, REDIS_URL } from './helpers.js';
 
 const SESSION_SECRET = 'gateway-auth-test-secret';
-
-/** Records every code instead of emailing it; `fail` makes the next send throw. */
-function fakeMailer() {
-  const sent = [];
-  return { sent, fail: false, async sendCode(email, code, ttl) { if (this.fail) throw new Error('smtp down'); sent.push({ email, code, ttl }); } };
-}
 
 let redis;
 let mailer;
