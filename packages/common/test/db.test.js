@@ -57,3 +57,25 @@ test('connections go back to the pool after commit and rollback', async (t) => {
   assert.equal(pool.totalCount <= 2, true);
   assert.equal(pool.waitingCount, 0);
 });
+
+test('withTransaction retries a deadlock victim when asked, and only then', async () => {
+  // A fake pool: lets us fail the callback with Postgres error codes without staging a real deadlock.
+  const queries = [];
+  const fakePool = { connect: async () => ({ query: async (sql) => { queries.push(sql); }, release: () => {} }) };
+  const deadlock = Object.assign(new Error('deadlock detected'), { code: '40P01' });
+
+  let calls = 0;
+  const out = await withTransaction(fakePool, async () => { calls += 1; if (calls < 3) throw deadlock; return 'ok'; }, { retries: 3 });
+  assert.equal(out, 'ok');
+  assert.equal(calls, 3);
+  assert.deepEqual(queries, ['BEGIN', 'ROLLBACK', 'BEGIN', 'ROLLBACK', 'BEGIN', 'COMMIT']);
+
+  calls = 0;
+  await assert.rejects(withTransaction(fakePool, async () => { calls += 1; throw deadlock; }), /deadlock/);
+  assert.equal(calls, 1, 'no retries by default');
+
+  calls = 0;
+  const other = Object.assign(new Error('unique'), { code: '23505' });
+  await assert.rejects(withTransaction(fakePool, async () => { calls += 1; throw other; }, { retries: 3 }), /unique/);
+  assert.equal(calls, 1, 'other errors are not retried');
+});
