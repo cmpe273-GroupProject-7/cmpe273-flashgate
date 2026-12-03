@@ -102,6 +102,10 @@ export function createDbMetrics(registry) {
 }
 
 export { signAdmissionToken, verifyAdmissionToken, signTestToken, TokenError, ISSUER } from './admission-token.js';
+export {
+  signSession, verifySession, signTestSession, SessionError, userIdForEmail, normalizeEmail, readCookie,
+  sessionFromRequest, sessionCookie, clearSessionCookie, SESSION_COOKIE, SESSION_ISSUER, DEFAULT_SESSION_SECRET,
+} from './session.js';
 export { createPool, withTransaction, DEFAULT_DATABASE_URL } from './db.js';
 export { createKafka, createProducer, createConsumer, validateEnvelope, parseEnvelope, EnvelopeError, ensureTopics, DEFAULT_PARTITIONS } from './kafka.js';
 export { startWithCleanup } from './shutdown.js';
