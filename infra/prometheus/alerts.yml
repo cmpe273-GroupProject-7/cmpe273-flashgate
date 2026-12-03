@@ -41,6 +41,19 @@ groups:
           summary: "Gateway cannot reach booking ({{ $value | humanize }} errors/s)"
           description: "Admitted users get errors when they try to reserve."
 
+      # Admission signs tokens and the gateway checks them with the same ADMISSION_SECRET. If the two disagree
+      # (a secret rotated on one side only) every admitted user is refused, and nothing else alerts on it.
+      - alert: AdmissionTokensRejected
+        expr: |
+          sum(rate(gateway_admission_checks_total{outcome=~"invalid_token|token_expired"}[2m]))
+            / sum(rate(gateway_admission_checks_total[2m])) > 0.5
+          and sum(rate(gateway_admission_checks_total[2m])) > 0.1
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Gateway rejects {{ $value | humanizePercentage }} of admission tokens"
+          description: "Admitted users cannot reserve: their tokens fail the signature or expiry check. Usually ADMISSION_SECRET differs between admission and gateway, or the token TTL is shorter than the time users need to reach checkout."
+
   - name: flashgate-backpressure
     rules:
       - alert: DatabaseSlow

@@ -49,3 +49,22 @@ test('deploy.sh adds the PagerDuty override only when the host .env has a routin
   const aws = readYaml(INFRA, 'aws', 'docker-compose.aws.yml');
   assert.ok(aws.services.alertmanager, 'alertmanager needs restart + no public port on AWS');
 });
+
+test('an out-of-sync ADMISSION_SECRET pages: most reserve token checks failing is critical', () => {
+  const rule = rules().find((r) => r.alert === 'AdmissionTokensRejected');
+  assert.ok(rule, 'AdmissionTokensRejected is missing');
+  assert.equal(rule.labels.severity, 'critical');
+  assert.match(rule.expr, /gateway_admission_checks_total\{outcome=~"invalid_token\|token_expired"\}/);
+  // A handful of forged tokens with no real traffic must not page anyone.
+  assert.match(rule.expr, /and sum\(rate\(gateway_admission_checks_total\[2m\]\)\) > 0\.1/);
+  assert.match(rule.annotations.description, /ADMISSION_SECRET/);
+});
+
+test('the promtool unit tests (infra/prometheus/alerts.test.yml) only name alerts that exist', () => {
+  const unit = readYaml(INFRA, 'prometheus', 'alerts.test.yml');
+  assert.deepEqual(unit.rule_files, ['alerts.yml']);
+  const names = new Set(rules().map((r) => r.alert));
+  const tested = unit.tests.flatMap((t) => t.alert_rule_test.map((a) => a.alertname));
+  assert.ok(tested.includes('AdmissionTokensRejected'));
+  for (const n of tested) assert.ok(names.has(n), `alerts.test.yml tests unknown alert ${n}`);
+});

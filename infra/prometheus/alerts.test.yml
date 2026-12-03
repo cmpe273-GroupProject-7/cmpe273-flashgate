@@ -1,0 +1,40 @@
+# promtool unit tests for alerts.yml. Run from the repo root:
+#   docker run --rm -v "$PWD/infra/prometheus:/p" -w /p --entrypoint promtool prom/prometheus:v2.55.0 test rules alerts.test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  # Secret mismatch: 2 invalid tokens/s vs 0.2 admitted/s -> pages after 2 minutes.
+  - interval: 15s
+    input_series:
+      - series: 'gateway_admission_checks_total{outcome="invalid_token"}'
+        values: '0+30x40'
+      - series: 'gateway_admission_checks_total{outcome="admitted"}'
+        values: '0+3x40'
+    alert_rule_test:
+      - eval_time: 1m  # pending: true for under 2 minutes
+        alertname: AdmissionTokensRejected
+      - eval_time: 6m
+        alertname: AdmissionTokensRejected
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "Gateway rejects 90.91% of admission tokens"
+              description: "Admitted users cannot reserve: their tokens fail the signature or expiry check. Usually ADMISSION_SECRET differs between admission and gateway, or the token TTL is shorter than the time users need to reach checkout."
+  # Healthy sale with a few forged tokens: no alert.
+  - interval: 15s
+    input_series:
+      - series: 'gateway_admission_checks_total{outcome="invalid_token"}'
+        values: '0+1x40'
+      - series: 'gateway_admission_checks_total{outcome="admitted"}'
+        values: '0+30x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AdmissionTokensRejected
+  # Only forged tokens, almost no traffic (0.07/s): below the traffic floor, no alert.
+  - interval: 15s
+    input_series:
+      - series: 'gateway_admission_checks_total{outcome="invalid_token"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AdmissionTokensRejected
