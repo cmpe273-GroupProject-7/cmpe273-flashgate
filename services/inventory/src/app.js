@@ -6,7 +6,7 @@ const SERVICE = 'inventory';
 
 /**
  * Build the inventory HTTP app and its hold expiry worker (not started; index.js starts it). Internal API for
- * booking and saga (contracts/openapi/booking.yaml, bottom); not exposed through the gateway.
+ * booking and saga (contracts/openapi/inventory.yaml); not exposed through the gateway.
  * Separate from index.js so tests can inject a pg pool.
  * @param {{ pool: import('pg').Pool, holdTtlSeconds?: number, expiryIntervalMs?: number, expiryBatchSize?: number }} deps
  */
