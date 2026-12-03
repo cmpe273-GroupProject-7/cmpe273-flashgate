@@ -9,6 +9,10 @@ x-service: &service
     ADMISSION_SECRET: ${ADMISSION_SECRET:-dev-only-change-me}
     ADMISSION_TOKEN_TTL_SECONDS: ${ADMISSION_TOKEN_TTL_SECONDS:-300}
     HOLD_TTL_SECONDS: ${HOLD_TTL_SECONDS:-300}
+    # Sign-in (#77, contracts/session.md): the gateway issues the session cookie, gateway and ingress check it.
+    # AUTH_REQUIRED stays false by default so k6, the drills and the check scripts run without signing in.
+    SESSION_SECRET: ${SESSION_SECRET:-dev-only-session-secret}
+    AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
   depends_on: [redis, kafka, postgres]
 
 x-ingress: &ingress
@@ -119,7 +123,18 @@ services:
   ingress-2:        { <<: *ingress }
   ingress-3:        { <<: *ingress }
   admission:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: admission } },        ports: ["3002:3002"], environment: { <<: *service-env, PROMETHEUS_URL: "http://prometheus:9090" } }
-  gateway:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: gateway } },          ports: ["3003:3003"], environment: { <<: *service-env, BOOKING_URL: "http://booking:3004" } }
+  gateway:
+    <<: *service
+    build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: gateway } }
+    ports: ["3003:3003"]
+    environment:
+      <<: *service-env
+      BOOKING_URL: "http://booking:3004"
+      # No SMTP_URL: sign-in codes go to the gateway log. AUTH_DEV_CODES=true also returns them in the
+      # response (local only, for scripts); never turn it on where real users sign in.
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      AUTH_DEV_CODES: ${AUTH_DEV_CODES:-false}
   booking:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: booking } },          ports: ["3004:3004"], environment: { <<: *service-env, INVENTORY_URL: "http://inventory:3005" } }
   inventory:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: inventory } },        ports: ["3005:3005"] }
   saga:             { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: saga } },             ports: ["3006:3006"] }

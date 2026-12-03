@@ -38,7 +38,9 @@ function frontendCalls() {
     .map(([, p]) => p.replace(/\$\{[^}]*\}/g, 'x'));
 }
 
-const expected = { '/queue/': { upstream: 'ingress' }, '/bookings': { host: 'gateway' }, '/events': { host: 'query' } };
+const expected = {
+  '/queue/': { upstream: 'ingress' }, '/bookings': { host: 'gateway' }, '/events': { host: 'query' }, '/auth/': { host: 'gateway' },
+};
 
 test('every API path the frontend calls is routed to its service', () => {
   const calls = frontendCalls();
@@ -59,6 +61,12 @@ test('proxied hosts exist in compose and listen on the port the proxy uses', () 
     if (!host) continue;
     assert.ok(services[host], `${loc.path} proxies to ${host}, which is not in compose`);
     assert.equal(port, ports.get(host), `${loc.path} uses ${host}:${port}`);
+  }
+});
+
+test('sign-in (#77) goes to the gateway on the same origin as the app', () => {
+  for (const path of ['/auth/code', '/auth/verify', '/auth/me', '/auth/logout']) {
+    assert.deepEqual(target(route(path)), { host: 'gateway', port: 3003 }, path);
   }
 });
 

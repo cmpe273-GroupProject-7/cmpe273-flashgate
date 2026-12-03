@@ -64,3 +64,18 @@ test('admission can reach Prometheus for backpressure (contracts/metrics.md)', (
   assert.ok(admission.environment.REDIS_URL);
   assert.ok(read(ROOT, 'contracts', 'metrics.md').includes('$PROMETHEUS_URL'));
 });
+
+test('sign-in (#77): gateway and every ingress replica share SESSION_SECRET and AUTH_REQUIRED, off by default', () => {
+  const services = compose().services;
+  const checkers = ['gateway', ...Object.keys(services).filter((n) => /^ingress-\d+$/.test(n))];
+  assert.ok(checkers.length >= 4, `found ${checkers}`);
+  for (const name of checkers) {
+    const env = services[name].environment;
+    assert.equal(env.SESSION_SECRET, '${SESSION_SECRET:-dev-only-session-secret}', name);
+    assert.equal(env.AUTH_REQUIRED, '${AUTH_REQUIRED:-false}', name);
+    assert.ok(env.REDIS_URL, `${name} lost the shared env`);
+  }
+  const gateway = services.gateway.environment;
+  assert.equal(gateway.BOOKING_URL, 'http://booking:3004');
+  assert.equal(gateway.AUTH_DEV_CODES, '${AUTH_DEV_CODES:-false}', 'codes in responses must be opt-in');
+});
