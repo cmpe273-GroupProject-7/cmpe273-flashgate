@@ -159,9 +159,11 @@ export class BookingService {
   /**
    * POST /bookings/{holdId}/pay. Returns `{ status: 202, body: { holdId, status: 'PAYMENT_PENDING' }, replayed }`.
    * @param {string} holdId
-   * @param {{ idempotencyKey: string, paymentMethod: string }} req
+   * `userId` is the signed-in user the gateway passes as X-User-Id (#77): someone else's hold is answered
+   * like a missing one, so a holdId alone is no longer enough to pay for or look at another user's booking.
+   * @param {{ idempotencyKey: string, paymentMethod: string, userId?: string }} req
    */
-  async pay(holdId, { idempotencyKey, paymentMethod }) {
+  async pay(holdId, { idempotencyKey, paymentMethod, userId }) {
     checkKey(idempotencyKey);
     if (typeof paymentMethod !== 'string' || paymentMethod.length < 1 || paymentMethod.length > 100) {
       throw bad('paymentMethod is required (e.g. tok_visa)');
@@ -174,7 +176,7 @@ export class BookingService {
         `SELECT id, event_id, user_id, status, expires_at <= now() AS expired FROM holds WHERE id = $1 FOR UPDATE`,
         [holdId],
       );
-      if (!hold) throw notFound(holdId);
+      if (!hold || (userId && hold.user_id !== userId)) throw notFound(holdId);
 
       if (hold.status !== 'HELD') {
         // Already moved on: fine if *this* key started the payment, otherwise it is a second payment attempt.
@@ -206,11 +208,11 @@ export class BookingService {
     });
   }
 
-  /** GET /bookings/{holdId} -> `{ holdId, status }`. */
-  async get(holdId) {
+  /** GET /bookings/{holdId} -> `{ holdId, status }`. With `userId` (X-User-Id), only the owner sees it. */
+  async get(holdId, { userId } = {}) {
     if (typeof holdId !== 'string' || !UUID_RE.test(holdId)) throw notFound(holdId);
-    const { rows: [hold] } = await this.track('get_booking', () => this.pool.query('SELECT id, status FROM holds WHERE id = $1', [holdId]));
-    if (!hold) throw notFound(holdId);
+    const { rows: [hold] } = await this.track('get_booking', () => this.pool.query('SELECT id, status, user_id FROM holds WHERE id = $1', [holdId]));
+    if (!hold || (userId && hold.user_id !== userId)) throw notFound(holdId);
     return { holdId: hold.id, status: hold.status };
   }
 }

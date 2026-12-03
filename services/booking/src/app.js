@@ -5,7 +5,8 @@ const SERVICE = 'booking';
 
 /**
  * Build the booking HTTP app (contracts/openapi/booking.yaml). Only the gateway reaches it: the gateway has
- * already checked the admission token, so reserve trusts the body's userId/eventId.
+ * already checked the admission token, so reserve trusts the body's userId/eventId. When the user is signed in
+ * the gateway also sends X-User-Id (contracts/session.md), and pay/status then serve only that user's holds.
  * Separate from index.js so tests can inject Postgres, Redis and an inventory URL.
  * @param {{ pool: import('pg').Pool, redis: import('ioredis').Redis, inventoryUrl: string, holdTtlSeconds?: number,
  *           inventoryTimeoutMs?: number, idempotencyTtlSeconds?: number }} deps
@@ -45,10 +46,11 @@ export function buildApp({ pool, redis, inventoryUrl, holdTtlSeconds, inventoryT
   app.post('/bookings/:holdId/pay', handle('pay', (req) => bookings.pay(req.params.holdId, {
     idempotencyKey: req.get('Idempotency-Key'),
     paymentMethod: req.body?.paymentMethod,
+    userId: req.get('X-User-Id'),
   })));
 
   app.get('/bookings/:holdId', handle('status', async (req, res) => {
-    res.json(await bookings.get(req.params.holdId));
+    res.json(await bookings.get(req.params.holdId, { userId: req.get('X-User-Id') }));
   }));
 
   return { app, bookings };

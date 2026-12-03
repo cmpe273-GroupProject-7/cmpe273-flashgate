@@ -89,12 +89,13 @@ export function startStack({ pool, redis }, { inventoryUrl, holdTtlSeconds = 300
   };
 }
 
-export async function call(base, method, path, { body, key } = {}) {
+export async function call(base, method, path, { body, key, userId } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (key) headers['Idempotency-Key'] = key;
+  if (userId) headers['X-User-Id'] = userId; // what the gateway adds for a signed-in user
   const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
 }
 
 export const reserve = (base, body, key) => call(base, 'POST', '/bookings/reserve', { body, key });
-export const pay = (base, holdId, body, key) => call(base, 'POST', `/bookings/${holdId}/pay`, { body, key });
+export const pay = (base, holdId, body, key, userId) => call(base, 'POST', `/bookings/${holdId}/pay`, { body, key, userId });
