@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compose, prometheus, readYaml, read, knownMetrics, metricsIn, INFRA } from './helpers.js';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { compose, prometheus, readYaml, read, knownMetrics, metricsIn, INFRA, ROOT } from './helpers.js';
 
 const rules = () => readYaml(INFRA, 'prometheus', 'alerts.yml').groups.flatMap((g) => g.rules);
 
@@ -48,4 +50,48 @@ test('deploy.sh adds the PagerDuty override only when the host .env has a routin
   assert.match(sh, /infra\/pagerduty\/docker-compose\.pagerduty\.yml/);
   const aws = readYaml(INFRA, 'aws', 'docker-compose.aws.yml');
   assert.ok(aws.services.alertmanager, 'alertmanager needs restart + no public port on AWS');
+});
+
+test('an out-of-sync ADMISSION_SECRET pages: most reserve token checks failing is critical', () => {
+  const rule = rules().find((r) => r.alert === 'AdmissionTokensRejected');
+  assert.ok(rule, 'AdmissionTokensRejected is missing');
+  assert.equal(rule.labels.severity, 'critical');
+  assert.match(rule.expr, /gateway_admission_checks_total\{outcome=~"invalid_token\|token_expired"\}/);
+  // A handful of forged tokens with no real traffic must not page anyone.
+  assert.match(rule.expr, /and sum\(rate\(gateway_admission_checks_total\[2m\]\)\) > 0\.1/);
+  assert.match(rule.annotations.description, /ADMISSION_SECRET/);
+});
+
+test('the promtool unit tests (infra/prometheus/alerts.test.yml) only name alerts that exist', () => {
+  const unit = readYaml(INFRA, 'prometheus', 'alerts.test.yml');
+  assert.deepEqual(unit.rule_files, ['alerts.yml']);
+  const names = new Set(rules().map((r) => r.alert));
+  const tested = unit.tests.flatMap((t) => t.alert_rule_test.map((a) => a.alertname));
+  assert.ok(tested.includes('AdmissionTokensRejected'));
+  for (const n of tested) assert.ok(names.has(n), `alerts.test.yml tests unknown alert ${n}`);
+});
+
+const RUNBOOKS = 'https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/';
+// GitHub's heading anchors: lower case, punctuation dropped, spaces to hyphens.
+const anchorsIn = (md) => md.split(/\r?\n/).filter((l) => /^#{1,6} /.test(l))
+  .map((l) => l.replace(/^#+ /, '').trim().toLowerCase().replace(/[^\w\- ]/g, '').replace(/ /g, '-'));
+
+test('booking path alerts link to a runbook section that exists', () => {
+  const bookingPath = ['BookingHighErrorRate', 'GatewayUpstreamErrors', 'AdmissionTokensRejected', 'DatabaseSlow', 'DatabaseErrors'];
+  for (const name of bookingPath) {
+    assert.ok(rules().find((r) => r.alert === name)?.annotations.runbook_url, `${name} has no runbook_url`);
+  }
+  for (const r of rules().filter((x) => x.annotations.runbook_url)) {
+    const url = r.annotations.runbook_url;
+    assert.ok(url.startsWith(RUNBOOKS), `${r.alert}: runbook_url should point into this repo's main branch`);
+    const [path, anchor] = url.slice(RUNBOOKS.length).split('#');
+    assert.ok(existsSync(join(ROOT, path)), `${r.alert}: ${path} does not exist`);
+    assert.ok(anchor, `${r.alert}: link to the alert's own section`);
+    assert.ok(anchorsIn(read(ROOT, path)).includes(anchor), `${r.alert}: ${path} has no #${anchor} heading`);
+  }
+});
+
+test('PagerDuty incidents carry the runbook link', () => {
+  const pd = readYaml(INFRA, 'alertmanager', 'alertmanager.pagerduty.yml').receivers[0].pagerduty_configs[0];
+  assert.equal(pd.details.runbook, '{{ .CommonAnnotations.runbook_url }}');
 });

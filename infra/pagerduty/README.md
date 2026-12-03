@@ -30,6 +30,7 @@ services /metrics ──scrape──▶ Prometheus ──rules (prometheus/alert
 | `AllIngressReplicasDown` | all 3 ingress replicas are down for 30 s (nobody can join) | critical |
 | `BookingHighErrorRate` | > 5% of booking requests are 5xx for 2 min | critical |
 | `GatewayUpstreamErrors` | gateway cannot reach booking (> 1 error/s for 2 min) | critical |
+| `AdmissionTokensRejected` | > 50% of reserve token checks fail (`invalid_token`/`token_expired`) for 2 min, usually an `ADMISSION_SECRET` mismatch | critical |
 | `DatabaseSlow` | booking/inventory DB p95 > 500 ms for 2 min (admission is already throttling) | warning |
 | `DatabaseErrors` | DB calls failing > 0.5/s for 2 min | warning |
 | `WaitingRoomStalled` | users are queued but nobody was admitted for 5 min | critical |
@@ -38,6 +39,10 @@ services /metrics ──scrape──▶ Prometheus ──rules (prometheus/alert
 | `SagaStuck` | a booking has waited on payment > 5 min | critical |
 | `PaymentServiceNotAcceptingCharges` | charges queued but payment does not accept them for 2 min | critical |
 | `SagaAnomaly` | the saga recorded an `anomaly` outcome | critical |
+
+The booking path alerts (`BookingHighErrorRate` to `DatabaseErrors`) carry a `runbook_url` to
+`docs/runbooks/booking-path.md`; PagerDuty shows it in the incident's details as `runbook`. Rule changes can be
+unit-tested with promtool: see the header of `infra/prometheus/alerts.test.yml`.
 
 The oversell check itself lives in Postgres (the sale dashboard's oversell panel), not in Prometheus;
 `SagaAnomaly` is the Prometheus-side signal that something did not reconcile.
