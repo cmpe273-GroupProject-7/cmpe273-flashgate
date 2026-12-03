@@ -14,6 +14,10 @@ Cluster-safe: keys for one event share the hash tag `{evt:<eventId>}` so Lua scr
 | `{evt:<eid>}:inflight` | string (int) | admission | current bounded in-flight count (mirror of `ZCARD :leases` after expiry) |
 | `{evt:<eid>}:leases` | sorted set | admission | member = queue token of an admitted user, score = lease expiry (ms). Counts toward the in-flight cap until it expires or is released via `POST /admission/release` (added in T4, additive) |
 | `admission:used:<jti>` | string, TTL | gateway | replay protection; value = the `Idempotency-Key` that consumed the token, TTL = the token's remaining lifetime |
+| `auth:code:<emailHash>` | hash, TTL 10 min | gateway | one-time sign-in code: its HMAC (never the code itself) and the wrong attempts so far; deleted when used or after 5 wrong tries (#77, `openapi/auth.yaml`) |
+| `auth:cooldown:<emailHash>` | string, TTL 30 s | gateway | at most one code per email every 30 s |
+| `auth:rate:email:<emailHash>` | string (int), TTL 1 h | gateway | codes sent to one email in the last hour (at most 5) |
+| `auth:rate:ip:<ip>` | string (int), TTL 10 min | gateway | code requests from one client IP (at most 20). `emailHash` = hex SHA-256 of the lowercased email, so no key contains an address |
 | `idem:<key>` | string, TTL | booking | stored response for idempotency keys. Reserve uses `idem:reserve:<userId>:<Idempotency-Key>` (scoped per user, TTL `IDEMPOTENCY_TTL_SECONDS`, default 24h); it is only a cache, the derived `holdId` keeps retries safe without it |
 | `{evt:<eid>}:avail` | hash | projector | read model: availability counts |
 | `{evt:<eid>}:projector:processed` | set | projector | processed Kafka event IDs for deduplication |

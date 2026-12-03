@@ -12,6 +12,8 @@ Contracts freeze at **v1 on Sun Nov 1**; after that, only additive changes witho
 | `events/*.json` | outbox (Sukruti) -> saga, notification, projector |
 | `metrics.md` | booking + inventory (Juilee) -> admission (Thanzeel) backpressure; dashboards |
 | `db/schema.sql` | Juilee owns; Sukruti owns the `outbox` and `processed_events` tables |
+| `session.md` | gateway (Juilee) -> ingress (Thanzeel), gateway, frontend (Ushasri): who is signed in (added for #77) |
+| `openapi/auth.yaml` | gateway (Juilee) -> frontend (Ushasri): passwordless sign-in with an emailed code (added for #77) |
 
 ## v1 decisions (X1)
 
