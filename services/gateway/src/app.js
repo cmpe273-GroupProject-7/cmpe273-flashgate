@@ -1,17 +1,35 @@
-import { createApp, log } from '@flashgate/common';
+import { createApp, log, DEFAULT_SESSION_SECRET } from '@flashgate/common';
 import { AdmissionGuard, GatewayError } from './guard.js';
+import { AuthService } from './auth.js';
+import { consoleMailer } from './mailer.js';
 
 const SERVICE = 'gateway';
 
 /**
- * Build the gateway HTTP app: the only way into booking (the edge proxy sends /bookings here).
+ * Build the gateway HTTP app: the only way into booking (the edge proxy sends /bookings here), and the home of
+ * passwordless sign-in (/auth/*, #77).
  * Reserve needs a valid, single-use admission token; pay and status use the holdId and are passed straight through.
- * Separate from index.js so tests can inject Redis and point at a stub booking service.
- * @param {{ redis: import('ioredis').Redis, secret: string, bookingUrl: string, bookingTimeoutMs?: number }} deps
+ * Separate from index.js so tests can inject Redis, a fake mailer and a stub booking service.
+ * @param {{ redis: import('ioredis').Redis, secret: string, bookingUrl: string, bookingTimeoutMs?: number,
+ *           sessionSecret?: string, mailer?: object, devCodes?: boolean, authLimits?: object }} deps
  */
-export function buildApp({ redis, secret, bookingUrl, bookingTimeoutMs = 5000 }) {
+export function buildApp({
+  redis, secret, bookingUrl, bookingTimeoutMs = 5000,
+  sessionSecret = DEFAULT_SESSION_SECRET, mailer = consoleMailer(), devCodes = false, authLimits,
+}) {
   const { app, registry, client } = createApp(SERVICE);
+  // Requests arrive through the edge proxy (and Caddy on AWS), all on private addresses. Trusting only those
+  // makes req.ip the real client for the per-IP limit, and a client cannot fake it with its own X-Forwarded-For.
+  app.set('trust proxy', 'loopback, linklocal, uniquelocal');
   const guard = new AdmissionGuard(redis, { secret });
+  const auth = new AuthService(redis, { secret: sessionSecret, mailer, devCodes, limits: authLimits });
+
+  const authRequests = new client.Counter({
+    name: 'gateway_auth_requests_total',
+    help: 'Sign-in requests by step (code, verify) and outcome (sent, signed_in, rate_limited, invalid_code, ...)',
+    labelNames: ['step', 'outcome'],
+    registers: [registry],
+  });
 
   const checks = new client.Counter({
     name: 'gateway_admission_checks_total',
@@ -30,7 +48,10 @@ export function buildApp({ redis, secret, bookingUrl, bookingTimeoutMs = 5000 })
     try {
       await fn(req, res);
     } catch (err) {
-      if (err instanceof GatewayError) return res.status(err.status).json({ error: err.code, message: err.message });
+      if (err instanceof GatewayError) {
+        if (err.retryAfter) res.set('Retry-After', String(err.retryAfter));
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
       log(SERVICE, 'error', 'unhandled', { message: err.message });
       if (!res.headersSent) res.status(500).json({ error: 'internal_error' });
     }
@@ -58,6 +79,21 @@ export function buildApp({ redis, secret, bookingUrl, bookingTimeoutMs = 5000 })
     if (type) res.set('Content-Type', type);
     res.status(upstream.status).send(body);
   }
+
+  /** Run one sign-in step and count how it ended. */
+  const counted = (step, okOutcome, fn) => handle(async (req, res) => {
+    try {
+      await fn(req, res);
+      authRequests.inc({ step, outcome: okOutcome });
+    } catch (err) {
+      authRequests.inc({ step, outcome: err instanceof GatewayError ? err.code : 'error' });
+      throw err;
+    }
+  });
+
+  app.post('/auth/code', counted('code', 'sent', async (req, res) => {
+    res.status(202).json(await auth.requestCode(req.body?.email, req.ip));
+  }));
 
   const idempotencyHeader = (req) => (req.get('Idempotency-Key') ? { 'Idempotency-Key': req.get('Idempotency-Key') } : {});
 
@@ -90,5 +126,5 @@ export function buildApp({ redis, secret, bookingUrl, bookingTimeoutMs = 5000 })
     await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}`);
   }));
 
-  return { app, guard };
+  return { app, guard, auth };
 }

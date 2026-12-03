@@ -1,6 +1,7 @@
 import { Redis } from 'ioredis';
 import { start, env } from '@flashgate/common';
 import { buildApp } from './app.js';
+import { createMailer } from './mailer.js';
 
 const SERVICE = 'gateway';
 const PORT = Number(env('PORT', '3003'));
@@ -11,6 +12,10 @@ const { app } = buildApp({
   secret: env('ADMISSION_SECRET'),
   bookingUrl: env('BOOKING_URL', 'http://localhost:3004'),
   bookingTimeoutMs: Number(env('BOOKING_TIMEOUT_MS', '5000')),
+  sessionSecret: env('SESSION_SECRET', 'dev-only-session-secret'),
+  // No SMTP_URL: codes are written to this service's log (local development only).
+  mailer: createMailer({ smtpUrl: process.env.SMTP_URL || undefined, from: process.env.MAIL_FROM || undefined }),
+  devCodes: env('AUTH_DEV_CODES', 'false') === 'true',
 });
 
 const server = start(app, SERVICE, PORT);

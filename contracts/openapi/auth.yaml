@@ -31,6 +31,7 @@ paths:
                 properties: { sent: { type: boolean }, expiresInSeconds: { type: integer }, devCode: { type: string } }
         '400': { description: 'not a valid email address (bad_request)' }
         '429': { description: 'too many codes for this email or IP (rate_limited); Retry-After says when to try again' }
+        '503': { description: 'the email could not be sent (mail_unavailable); no code was kept, so asking again is fine' }
   /auth/verify:
     post:
       summary: Exchange the code for a session
