@@ -10,6 +10,10 @@ const { app } = buildApp({
   redis,
   streamIntervalMs: Number(env('STREAM_INTERVAL_MS', '1000')),
   defaultAdmitRate: Number(env('DEFAULT_ADMIT_RATE', '10')),
+  // Same secret as the gateway, which issues the session cookie (contracts/session.md).
+  sessionSecret: env('SESSION_SECRET', 'dev-only-session-secret'),
+  // true: joining needs a signed-in user. Off by default so k6 and the drills can still join with any userId.
+  authRequired: env('AUTH_REQUIRED', 'false') === 'true',
 });
 
 const server = start(app, SERVICE, PORT);

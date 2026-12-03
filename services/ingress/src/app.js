@@ -1,13 +1,17 @@
-import { createApp, log } from '@flashgate/common';
+import { createApp, log, sessionFromRequest, DEFAULT_SESSION_SECRET } from '@flashgate/common';
 import { WaitingRoomQueue, BadInput } from './queue.js';
 
 const SERVICE = 'ingress';
 
 /**
  * Build the ingress HTTP app. Separate from index.js so tests can inject a Redis client.
- * @param {{ redis: import('ioredis').Redis, streamIntervalMs?: number, defaultAdmitRate?: number }} deps
+ * `sessionSecret` and `authRequired` follow contracts/session.md (#77): a signed-in user joins as themselves.
+ * @param {{ redis: import('ioredis').Redis, streamIntervalMs?: number, defaultAdmitRate?: number,
+ *           sessionSecret?: string, authRequired?: boolean }} deps
  */
-export function buildApp({ redis, streamIntervalMs = 1000, defaultAdmitRate = 10 }) {
+export function buildApp({
+  redis, streamIntervalMs = 1000, defaultAdmitRate = 10, sessionSecret = DEFAULT_SESSION_SECRET, authRequired = false,
+}) {
   const { app, registry, client } = createApp(SERVICE);
   const queue = new WaitingRoomQueue(redis, { defaultAdmitRate });
   const seenEvents = new Set();
@@ -40,7 +44,15 @@ export function buildApp({ redis, streamIntervalMs = 1000, defaultAdmitRate = 10
   };
 
   app.post('/queue/join', handle(async (req, res) => {
-    const { eventId, userId } = req.body ?? {};
+    // The signed-in user, not a name typed into the page, is who waits in line: the admission token is bound to
+    // this id, and the gateway only accepts it from the same signed-in user.
+    const session = sessionFromRequest(req, { secret: sessionSecret });
+    if (!session && authRequired) {
+      joins.inc({ outcome: 'sign_in_required' });
+      return res.status(401).json({ error: 'sign_in_required', message: 'sign in first' });
+    }
+    const { eventId } = req.body ?? {};
+    const userId = session ? session.sub : req.body?.userId;
     const result = await queue.join(eventId, userId);
     seenEvents.add(eventId);
     joins.inc({ outcome: result.alreadyJoined ? 'duplicate' : 'created' });
