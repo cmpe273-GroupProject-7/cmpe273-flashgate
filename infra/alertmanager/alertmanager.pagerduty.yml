@@ -20,4 +20,6 @@ receivers:
         details:
           firing: '{{ .Alerts.Firing | len }}'
           description: '{{ .CommonAnnotations.description }}'
+          # docs/runbooks/: what to check first. Empty for alerts that have no runbook yet.
+          runbook: '{{ .CommonAnnotations.runbook_url }}'
           instances: '{{ range .Alerts }}{{ .Labels.instance }} {{ end }}'

@@ -20,6 +20,7 @@ tests:
             exp_annotations:
               summary: "Gateway rejects 90.91% of admission tokens"
               description: "Admitted users cannot reserve: their tokens fail the signature or expiry check. Usually ADMISSION_SECRET differs between admission and gateway, or the token TTL is shorter than the time users need to reach checkout."
+              runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/booking-path.md#admissiontokensrejected"
   # Healthy sale with a few forged tokens: no alert.
   - interval: 15s
     input_series:

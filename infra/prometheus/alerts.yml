@@ -32,6 +32,7 @@ groups:
         annotations:
           summary: "Booking is failing {{ $value | humanizePercentage }} of requests with 5xx"
           description: "More than 5% of booking requests returned 5xx for 2 minutes."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/booking-path.md#bookinghigherrorrate"
 
       - alert: GatewayUpstreamErrors
         expr: sum(rate(gateway_upstream_errors_total[1m])) > 1
@@ -40,6 +41,7 @@ groups:
         annotations:
           summary: "Gateway cannot reach booking ({{ $value | humanize }} errors/s)"
           description: "Admitted users get errors when they try to reserve."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/booking-path.md#gatewayupstreamerrors"
 
       # Admission signs tokens and the gateway checks them with the same ADMISSION_SECRET. If the two disagree
       # (a secret rotated on one side only) every admitted user is refused, and nothing else alerts on it.
@@ -53,6 +55,7 @@ groups:
         annotations:
           summary: "Gateway rejects {{ $value | humanizePercentage }} of admission tokens"
           description: "Admitted users cannot reserve: their tokens fail the signature or expiry check. Usually ADMISSION_SECRET differs between admission and gateway, or the token TTL is shorter than the time users need to reach checkout."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/booking-path.md#admissiontokensrejected"
 
   - name: flashgate-backpressure
     rules:
@@ -64,6 +67,7 @@ groups:
         annotations:
           summary: "Booking/inventory DB p95 is {{ $value | humanizeDuration }}"
           description: "Admission is slowing the queue down because of it (T7 backpressure). Check Postgres load."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/booking-path.md#databaseslow"
 
       - alert: DatabaseErrors
         expr: sum(rate(db_query_errors_total{service=~"booking|inventory"}[1m])) > 0.5
@@ -72,6 +76,7 @@ groups:
         annotations:
           summary: "Booking/inventory DB calls are failing ({{ $value | humanize }}/s)"
           description: "Deadlocks, timeouts or an exhausted pool. Admission throttles while this lasts."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/booking-path.md#databaseerrors"
 
       - alert: WaitingRoomStalled
         expr: |
