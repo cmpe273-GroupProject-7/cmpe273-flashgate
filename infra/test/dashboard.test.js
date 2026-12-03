@@ -90,3 +90,20 @@ test('both dashboards link to each other (FlashGate tag)', () => {
     assert.ok(json.links?.some((l) => l.type === 'dashboards' && l.tags?.includes('flashgate')), `${file} has no FlashGate dashboards link`);
   }
 });
+
+test('the overview charts the booking path: gateway, booking and inventory metrics sit under their own row', () => {
+  const overview = all.find(({ json }) => json.uid === 'flashgate-overview').json;
+  const panels = panelsOf(overview);
+  const row = panels.find((p) => p.type === 'row' && p.title.startsWith('Booking path'));
+  assert.ok(row, 'no Booking path row');
+  const below = panels.filter((p) => p.type !== 'row' && p.gridPos.y > row.gridPos.y);
+  const used = new Set(below.flatMap((p) => (p.targets ?? []).flatMap((t) => metricsIn(t.expr ?? ''))));
+  for (const m of ['gateway_admission_checks_total', 'gateway_upstream_errors_total', 'booking_requests_total',
+    'inventory_hold_requests_total', 'inventory_holds_expired_total']) {
+    assert.ok(used.has(m), `${m} is not charted under the Booking path row`);
+  }
+  // A total of zero should read 0, not "No data", before the first payment of a sale.
+  for (const p of below.filter((x) => x.type === 'stat')) {
+    assert.ok(p.targets.every((t) => t.expr.endsWith('or vector(0)')), `stat "${p.title}" shows No data instead of 0`);
+  }
+});
