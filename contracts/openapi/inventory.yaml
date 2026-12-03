@@ -1,0 +1,185 @@
+openapi: 3.0.3
+info:
+  title: FlashGate Inventory API (internal)
+  version: 1.0.0
+  description: >-
+    Seat holds in Postgres (services/inventory). Booking calls hold; the saga calls confirm and release. Not
+    reachable through the gateway or the edge proxy. Every call is safe to repeat, so a caller that timed out
+    retries with the same request. Errors are `{ error, message }`; the code in brackets in each response's
+    description is the `error` value. infra/test/inventory-contract.test.js keeps this file in sync with the code.
+servers: [{ url: 'http://inventory:3005' }]
+paths:
+  /inventory/holds:
+    post:
+      operationId: hold
+      summary: Hold seats for a user, all or nothing
+      description: >-
+        Booking derives holdId from user + Idempotency-Key, so a retried reserve asks for the same hold and gets
+        it back (200) instead of taking more seats. Fewer AVAILABLE seats than quantity takes none (409 sold_out).
+        The hold expires at expiresAt unless confirmed; the expiry worker then frees its seats.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventId, userId, quantity, holdId]
+              properties:
+                eventId: { $ref: '#/components/schemas/Id' }
+                userId: { $ref: '#/components/schemas/Id' }
+                quantity: { type: integer, minimum: 1, maximum: 4 }
+                holdId: { type: string, format: uuid }
+                ttlSeconds: { type: integer, minimum: 1, maximum: 3600, description: 'defaults to HOLD_TTL_SECONDS (300)' }
+                idempotencyKey: { type: string, minLength: 1, maxLength: 200, description: defaults to holdId }
+      responses:
+        '201':
+          description: New hold
+          content: { application/json: { schema: { $ref: '#/components/schemas/Hold' } } }
+        '200':
+          description: Replay. A hold with this holdId already exists for the same event and user; nothing more is held
+          content: { application/json: { schema: { $ref: '#/components/schemas/Hold' } } }
+        '400':
+          description: A field is missing or out of range (bad_request)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '404':
+          description: No such event (event_not_found)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: >-
+            Fewer AVAILABLE seats than quantity (sold_out), or holdId / idempotencyKey already used for a hold
+            on another event or user (idempotency_key_conflict)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500':
+          description: Unexpected failure, e.g. Postgres down (internal_error). Booking answers 503 inventory_unavailable
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /inventory/holds/{holdId}:
+    get:
+      operationId: getHold
+      summary: A hold and the seats attached to it (HELD or SOLD)
+      parameters: [{ $ref: '#/components/parameters/HoldId' }]
+      responses:
+        '200':
+          description: The hold
+          content: { application/json: { schema: { $ref: '#/components/schemas/Hold' } } }
+        '400':
+          description: holdId is not a UUID (bad_request)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '404':
+          description: No such hold (hold_not_found)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500':
+          description: Unexpected failure (internal_error)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /inventory/holds/{holdId}/confirm:
+    post:
+      operationId: confirmHold
+      summary: Sell the held seats and record the booking (saga, after payment succeeded)
+      description: >-
+        HELD or PAYMENT_PENDING -> CONFIRMED, seats HELD -> SOLD, and the hold's one bookings row, in one
+        transaction. A PAYMENT_PENDING hold is confirmed even past expiresAt: once payment started, the saga owns
+        the outcome. Confirming again returns the same booking; a later call may fill in a missing paymentId but
+        never replaces one.
+      parameters: [{ $ref: '#/components/parameters/HoldId' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                paymentId: { type: string, minLength: 1, maxLength: 200, description: stored on the booking }
+      responses:
+        '200':
+          description: Confirmed (or already confirmed)
+          content: { application/json: { schema: { $ref: '#/components/schemas/ConfirmedHold' } } }
+        '400':
+          description: holdId is not a UUID or paymentId is not 1-200 characters (bad_request)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '404':
+          description: No such hold (hold_not_found)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: >-
+            The hold was already released or expired (hold_not_active), or it is still HELD but past expiresAt
+            (hold_expired)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500':
+          description: Unexpected failure (internal_error)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /inventory/holds/{holdId}/release:
+    post:
+      operationId: releaseHold
+      summary: Put the held seats back on sale (saga on payment failure or timeout, or a cancel)
+      description: >-
+        HELD or PAYMENT_PENDING -> RELEASED (EXPIRED when reason is EXPIRED), seats back to AVAILABLE, and one
+        inventory-released outbox event (contracts/events/inventory-released.json) in the same transaction.
+        Releasing again changes nothing, writes no second event and returns ticketIds [].
+      parameters: [{ $ref: '#/components/parameters/HoldId' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  enum: [PAYMENT_FAILED, PAYMENT_TIMEOUT, EXPIRED, CANCELLED]
+                  default: CANCELLED
+                  description: copied into the inventory-released event
+      responses:
+        '200':
+          description: Released (or already released or expired)
+          content: { application/json: { schema: { $ref: '#/components/schemas/ReleasedHold' } } }
+        '400':
+          description: holdId is not a UUID or reason is not one of the enum (bad_request)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '404':
+          description: No such hold (hold_not_found)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: The hold is CONFIRMED; sold seats are never released (hold_confirmed)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500':
+          description: Unexpected failure (internal_error)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+components:
+  parameters:
+    HoldId: { name: holdId, in: path, required: true, schema: { type: string, format: uuid } }
+  schemas:
+    Id: { type: string, pattern: '^[A-Za-z0-9_.@-]{1,64}$' }
+    HoldStatus:
+      type: string
+      enum: [HELD, PAYMENT_PENDING, CONFIRMED, RELEASED, EXPIRED]
+      description: holds.status in contracts/db/schema.sql
+    Hold:
+      type: object
+      required: [holdId, eventId, userId, status, ticketIds, expiresAt]
+      properties:
+        holdId: { type: string, format: uuid }
+        eventId: { type: string }
+        userId: { type: string }
+        status: { $ref: '#/components/schemas/HoldStatus' }
+        ticketIds: { type: array, items: { type: string }, description: 'seats attached to the hold, ascending' }
+        expiresAt: { type: string, format: date-time, description: 'now() + ttlSeconds on the database clock' }
+    ConfirmedHold:
+      allOf:
+        - { $ref: '#/components/schemas/Hold' }
+        - type: object
+          required: [bookingId, paymentId]
+          properties:
+            bookingId: { type: string, format: uuid }
+            paymentId: { type: string, nullable: true }
+    ReleasedHold:
+      type: object
+      required: [holdId, eventId, status, reason, ticketIds]
+      properties:
+        holdId: { type: string, format: uuid }
+        eventId: { type: string }
+        status: { type: string, enum: [RELEASED, EXPIRED] }
+        reason: { type: string }
+        ticketIds: { type: array, items: { type: string }, description: 'seats this call put back on sale; [] on a repeat' }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, description: 'machine-readable code, e.g. sold_out' }
+        message: { type: string }

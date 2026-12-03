@@ -9,6 +9,7 @@ Contracts freeze at **v1 on Sun Nov 1**; after that, only additive changes witho
 | `redis-keys.md` | shared Redis key names and who owns each |
 | `openapi/waiting-room.yaml` | ingress (Thanzeel) -> frontend (Ushasri) |
 | `openapi/booking.yaml` | gateway/booking (Juilee) + query (Ushasri) -> frontend, saga |
+| `openapi/inventory.yaml` | inventory (Juilee) -> booking (Juilee), saga (Sukruti): internal hold / confirm / release |
 | `events/*.json` | outbox (Sukruti) -> saga, notification, projector |
 | `metrics.md` | booking + inventory (Juilee) -> admission (Thanzeel) backpressure; dashboards |
 | `db/schema.sql` | Juilee owns; Sukruti owns the `outbox` and `processed_events` tables |
