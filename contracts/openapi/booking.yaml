@@ -75,7 +75,5 @@ paths:
                 properties: { holdId: { type: string }, status: { type: string, enum: [HELD, PAYMENT_PENDING, CONFIRMED, RELEASED, EXPIRED] } }
         '401': { description: 'no session with AUTH_REQUIRED (sign_in_required)' }
         '404': { description: "hold not found, or another signed-in user's hold" }
-# Internal (booking <-> inventory), not exposed through the gateway:
-#   POST /inventory/holds           { eventId, userId, quantity, holdId, ttlSeconds }
-#   POST /inventory/holds/{id}/confirm   { paymentId? }   optional; stored on the booking
-#   POST /inventory/holds/{id}/release   { reason? }      optional; one of the inventory-released reasons, copied into that event
+# Internal (booking and saga -> inventory: hold, confirm, release), not exposed through the gateway:
+# contracts/openapi/inventory.yaml.
