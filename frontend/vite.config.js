@@ -6,7 +6,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/queue': {
-        target: 'http://localhost:3001',
+        target: 'http://localhost:8080',
         changeOrigin: true,
       },
       '/events': {
@@ -14,6 +14,10 @@ export default defineConfig({
         changeOrigin: true,
       },
       '/bookings': {
+        target: 'http://localhost:3003',
+        changeOrigin: true,
+      },
+      '/auth': {
         target: 'http://localhost:3003',
         changeOrigin: true,
       },

@@ -27,8 +27,10 @@ export default function Checkout({ eventId, userId, admissionToken, onPaymentSta
       )
       setHold(result)
     } catch (err) {
-      if (err.message === 'token_expired') {
+      if (err.code === 'token_expired') {
         setError('Your admission token has expired. Please return to events and join the waiting room again.')
+      } else if (err.code === 'sign_in_required') {
+        setError('Your sign-in has expired. Please return to events and join again.')
       } else {
         setError(err.message)
       }
@@ -47,7 +49,11 @@ export default function Checkout({ eventId, userId, admissionToken, onPaymentSta
       await payForBooking(hold.holdId, paymentMethod, paymentKey)
       onPaymentStarted(hold.holdId)
     } catch (err) {
-      setError(err.message)
+      if (err.code === 'sign_in_required') {
+        setError('Your sign-in has expired. Please return to events and join again.')
+      } else {
+        setError(err.message)
+      }
     } finally {
       setBusy(false)
     }
