@@ -64,6 +64,11 @@ export function getEvents() {
   return request('/events')
 }
 
+// Live seat counts for one event: { eventId, available, held, sold }. 404 until the read model has the event.
+export function getAvailability(eventId) {
+  return request(`/events/${encodeURIComponent(eventId)}/availability`)
+}
+
 const JOIN_RETRY_DELAYS_MS = [300, 1000, 2000]
 
 // Join the real ingress waiting room. When signed in, ingress uses the session's user and ignores userId.

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getEvents, getMe, joinQueue, logout } from './api'
+import { getAvailability, getEvents, getMe, joinQueue, logout } from './api'
 import WaitingRoom from './WaitingRoom'
 import Checkout from './Checkout'
 import BookingResult from './BookingResult'
@@ -9,6 +9,62 @@ import './App.css'
 function normalizeEvents(data) {
   const events = Array.isArray(data) ? data : data?.events
   return Array.isArray(events) ? events : []
+}
+
+function EventCard({ event, onSelect }) {
+  const id = event.eventId ?? event.id
+  const [availability, setAvailability] = useState(null)
+  const [availabilityError, setAvailabilityError] = useState(false)
+
+  useEffect(() => {
+    let active = true
+
+    async function load() {
+      try {
+        const data = await getAvailability(id)
+        if (active) {
+          setAvailability(data)
+          setAvailabilityError(false)
+        }
+      } catch {
+        if (active) setAvailabilityError(true)
+      }
+    }
+
+    load()
+    const timer = setInterval(load, 5000)
+
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [id])
+
+  const soldOut = availability?.available === 0
+
+  return (
+    <article className="event-card">
+      <p className="eyebrow">EVENT</p>
+      <h3>{event.name ?? event.title ?? id}</h3>
+      <p className="event-id">ID: {id}</p>
+      <p className="event-id" role="status">
+        {availability
+          ? soldOut
+            ? 'Sold out'
+            : `${availability.available} available · ${availability.held} held · ${availability.sold} sold`
+          : availabilityError
+            ? 'Availability unavailable'
+            : 'Checking availability...'}
+      </p>
+      <button
+        type="button"
+        onClick={() => onSelect(String(id))}
+        disabled={soldOut}
+      >
+        {soldOut ? 'Sold out' : 'Select event'}
+      </button>
+    </article>
+  )
 }
 
 export default function App() {
@@ -282,17 +338,7 @@ export default function App() {
                 if (!id) return null
 
                 return (
-                  <article className="event-card" key={id}>
-                    <p className="eyebrow">EVENT</p>
-                    <h3>{event.name ?? event.title ?? id}</h3>
-                    <p className="event-id">ID: {id}</p>
-                    <button
-                      type="button"
-                      onClick={() => setEventId(String(id))}
-                    >
-                      Select event
-                    </button>
-                  </article>
+                  <EventCard key={id} event={event} onSelect={setEventId} />
                 )
               })}
             </div>
