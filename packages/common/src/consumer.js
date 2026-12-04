@@ -114,7 +114,10 @@ export async function startIdempotentConsumer({
   // yet fails while Kafka is still creating it, so create the topics and their DLQs first and wait for leaders.
   // Topics get KAFKA_TOPIC_PARTITIONS (3) partitions so several copies of a consumer share the work; DLQs need 1.
   // Safe on every restart: existing topics are only grown, never recreated.
-  await ensureTopics(kafka, [...topics.map((topic) => ({ topic })), ...topics.map((t) => ({ topic: `${t}.dlq`, partitions: 1 }))],
+  // DLQ topics are kept for DLQ_RETENTION_MS (default 30 days) instead of the broker's 7, so a parked message is
+  // still there to replay (npm run dlq) after the cause is found and fixed.
+  const dlqConfig = { 'retention.ms': Number(process.env.DLQ_RETENTION_MS ?? 30 * 24 * 3600 * 1000) };
+  await ensureTopics(kafka, [...topics.map((topic) => ({ topic })), ...topics.map((t) => ({ topic: `${t}.dlq`, partitions: 1, config: dlqConfig }))],
     { partitions });
 
   const dlqProducer = kafka.producer({ idempotent: true, maxInFlightRequests: 1, allowAutoTopicCreation: true });
