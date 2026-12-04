@@ -11,7 +11,7 @@ Every message uses this envelope; `payload` is defined per topic in the sibling 
 - Consumers MUST be idempotent: record `(consumer, eventId)` in `processed_events` in the same transaction as the side effect. If the side effect is not in Postgres (e.g. Redis), record the `eventId` atomically in that same store, or make the side effect safe to repeat.
 - Retries: a failing handler is retried 5 times with exponential backoff and jitter (about 1s, 2s, 4s, 8s, 16s), then the message is published unchanged to `<topic>.dlq`. A malformed message (not JSON, or not a valid envelope) goes to `<topic>.dlq` straight away. DLQ copies carry headers `dlq-consumer`, `dlq-error`, `dlq-attempts`, `dlq-original` (topic/partition/offset) and `dlq-failed-at`. Attempts are counted in `consumer_attempts` before each try, so the limit also holds when a message crashes the consumer process. `startIdempotentConsumer()` in `packages/common` does all of this.
 - `ticketIds` are `tickets.id` (BIGINT) sent as text, e.g. `"101"`. Keep and compare them as text.
-- Topics are created with 1 partition by default (compose auto-create). Ordering only matters per booking, which the key guarantees for any partition count.
+- Topics are created by the services at startup (`ensureTopics` in `packages/common`), not by Kafka's auto-create: each event topic with `KAFKA_TOPIC_PARTITIONS` partitions (default 3, so several copies of a consumer share the work), each `<topic>.dlq` with 1. A topic with fewer partitions is grown; Kafka never shrinks one. Ordering only matters per booking, which the key guarantees for any partition count.
 
 ### Outbox
 
