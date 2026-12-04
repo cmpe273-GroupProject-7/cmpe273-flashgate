@@ -23,12 +23,10 @@ export async function initializeReadModel(pool, redis) {
     priceCents: row.price_cents,
   }));
 
+  // Overwrite (not set-if-missing): Postgres is the source of truth, so every start replaces whatever the read
+  // model held before, including counts that drifted while the projector was down.
   for (const row of rows) {
-    const key = `{evt:${row.id}}:avail`;
-
-    await redis.hsetnx(key, 'available', row.available);
-    await redis.hsetnx(key, 'held', row.held);
-    await redis.hsetnx(key, 'sold', row.sold);
+    await redis.hset(`{evt:${row.id}}:avail`, 'available', row.available, 'held', row.held, 'sold', row.sold);
   }
 
   await redis.set('events:list', JSON.stringify({ events }));

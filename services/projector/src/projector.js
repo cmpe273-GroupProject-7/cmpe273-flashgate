@@ -1,57 +1,38 @@
 const EVENT_ID_PATTERN = /^[A-Za-z0-9_.@-]{1,64}$/;
 
-const TRANSITIONS = {
-  'booking-created': [-1, 1, 0],
-  'booking-confirmed': [0, -1, 1],
-  'inventory-released': [1, -1, 0],
-};
+const SUPPORTED = new Set(['booking-created', 'booking-confirmed', 'inventory-released']);
 
-const APPLY_EVENT_SCRIPT = `
-local processed = KEYS[1]
-local availability = KEYS[2]
-local messageId = ARGV[1]
-local quantity = tonumber(ARGV[2])
+// Postgres is the source of truth for seats; the read model holds a copy of its counts.
+const COUNT_SEATS = `
+  SELECT
+    COUNT(*) FILTER (WHERE status = 'AVAILABLE')::int AS available,
+    COUNT(*) FILTER (WHERE status = 'HELD')::int AS held,
+    COUNT(*) FILTER (WHERE status = 'SOLD')::int AS sold
+  FROM tickets
+  WHERE event_id = $1`;
 
-if redis.call('SISMEMBER', processed, messageId) == 1 then
-  return 'duplicate'
-end
-
-if redis.call('EXISTS', availability) == 0 then
-  return redis.error_reply('Availability not initialized')
-end
-
-local fields = {'available', 'held', 'sold'}
-local deltas = {
-  tonumber(ARGV[3]),
-  tonumber(ARGV[4]),
-  tonumber(ARGV[5])
+/** Reads the true seat counts for one event from Postgres. */
+export async function countSeats(pool, eventId) {
+  const { rows: [row] } = await pool.query(COUNT_SEATS, [eventId]);
+  return row;
 }
 
-local updated = {}
-for i = 1, 3 do
-  local current = tonumber(redis.call('HGET', availability, fields[i]))
-  if current == nil then
-    return redis.error_reply('Missing availability field: ' .. fields[i])
-  end
-  updated[i] = current + deltas[i] * quantity
-  if updated[i] < 0 then
-    return redis.error_reply('Negative availability: ' .. fields[i])
-  end
-end
-
-for i = 1, 3 do
-  redis.call('HSET', availability, fields[i], updated[i])
-end
-
-redis.call('SADD', processed, messageId)
-return 'applied'
-`;
-
-export async function applyBookingEvent(redis, event) {
+/**
+ * Projects one booking/inventory event into `{evt:<eventId>}:avail`.
+ *
+ * Instead of adding +1/-1 per event, the event tells us WHICH event's seats changed, and we write that event's
+ * current counts from Postgres. That makes the read model:
+ * - order independent: the three topics are not ordered against each other, so a booking-confirmed can arrive
+ *   before its booking-created; a delta would go negative, a recount cannot;
+ * - safe to replay and to receive twice: a recount gives the same answer however often it runs, so starting from
+ *   the beginning of the topics (fresh consumer group) or redelivery after a crash changes nothing;
+ * - self-healing: any drift is corrected by the next event for that concert.
+ * The cost is one small indexed query per event.
+ */
+export async function applyBookingEvent(redis, event, { pool, count = countSeats } = {}) {
   const { eventId: messageId, type, payload } = event;
-  const deltas = TRANSITIONS[type];
 
-  if (!deltas) {
+  if (!SUPPORTED.has(type)) {
     throw new Error(`Unsupported event type: ${type}`);
   }
 
@@ -68,15 +49,10 @@ export async function applyBookingEvent(redis, event) {
   }
 
   const eventId = payload.eventId;
-  const tag = `{evt:${eventId}}`;
+  const seats = await count(pool, eventId);
 
-  return redis.eval(
-    APPLY_EVENT_SCRIPT,
-    2,
-    `${tag}:projector:processed`,
-    `${tag}:avail`,
-    messageId,
-    payload.ticketIds.length,
-    ...deltas
-  );
+  // One HSET with all three fields is atomic, so readers never see a half-updated count.
+  await redis.hset(`{evt:${eventId}}:avail`, 'available', seats.available, 'held', seats.held, 'sold', seats.sold);
+
+  return 'applied';
 }

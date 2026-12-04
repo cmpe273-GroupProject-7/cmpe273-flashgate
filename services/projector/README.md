@@ -7,6 +7,9 @@
 Run locally: `npm run dev -w @flashgate/projector` (needs `npm install` at repo root first).
 Exposes `/healthz` and `/metrics` automatically via `@flashgate/common`.
 
+## How it works
+Reads `booking-created`, `booking-confirmed` and `inventory-released`. For each event it **recounts that concert's seats in Postgres** (the source of truth) and writes `available` / `held` / `sold` to `{evt:<eventId>}:avail` in one `HSET`; at start-up it overwrites every concert's counts the same way. Counting instead of adding +1/-1 means the order of events across topics does not matter, replays and redeliveries change nothing, and any drift is corrected by the next event or restart. Cost: one small indexed query per event.
+
 ## Status
 - [x] Skeleton running
 - [ ] Core logic

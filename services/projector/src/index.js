@@ -40,7 +40,7 @@ async function main() {
       registry,
       dedupe: false,
       handler: async ({ event }) => {
-        const result = await applyBookingEvent(redis, event);
+        const result = await applyBookingEvent(redis, event, { pool });
         log(SERVICE, 'info', 'event processed', {
           type: event.type,
           eventId: event.eventId,

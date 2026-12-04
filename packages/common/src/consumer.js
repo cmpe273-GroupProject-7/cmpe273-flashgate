@@ -56,7 +56,7 @@ function defaultLog(groupId) {
     console.log(JSON.stringify({ ts: new Date().toISOString(), service: groupId, level, msg, ...extra }));
 }
 
-function consumerMetrics(registry, groupId, pool) {
+function consumerMetrics(registry, groupId, pool, topics = []) {
   if (!registry) return null; // pass the registry from createApp() to get /metrics
   const m = {
     dlq: new client.Counter({ name: 'dlq_messages_total', help: 'Messages sent to a DLQ topic', labelNames: ['topic', 'consumer'], registers: [registry] }),
@@ -67,6 +67,11 @@ function consumerMetrics(registry, groupId, pool) {
       buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5], registers: [registry],
     }),
   };
+  // Start every counter at 0 for this consumer (and each of its topics). A labelled counter has no sample until its
+  // first inc(), so dashboards and alerts would show "No data" instead of 0 until the first duplicate/retry/DLQ.
+  m.duplicates.inc({ consumer: groupId }, 0);
+  m.retries.inc({ consumer: groupId }, 0);
+  for (const topic of topics) m.dlq.inc({ topic, consumer: groupId }, 0);
   // Read from the table on every scrape, so they are right after a restart.
   new client.Gauge({
     name: 'consumer_failing_messages', help: 'Messages that failed at least once and are not handled or in the DLQ yet', labelNames: ['consumer'], registers: [registry],
@@ -103,7 +108,7 @@ export async function startIdempotentConsumer({
 }) {
   if (!groupId || !topics?.length || !handler || !pool) throw new Error('groupId, topics, handler and pool are required');
   const maxAttempts = maxRetries + 1;
-  const metrics = consumerMetrics(registry, groupId, pool);
+  const metrics = consumerMetrics(registry, groupId, pool, topics);
 
   // A service usually starts before anyone has written to its topics. Subscribing to a topic that doesn't exist
   // yet fails while Kafka is still creating it, so create the topics and their DLQs first and wait for leaders.
