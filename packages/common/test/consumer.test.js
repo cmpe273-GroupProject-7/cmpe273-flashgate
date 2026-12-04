@@ -310,3 +310,15 @@ test('starting before the topic exists works (services usually start before the 
   await waitFor(async () => (await effects()).length === 1);
   assert.equal((await effects())[0].note, 'hold-later');
 });
+
+test('counters start at 0, so dashboards and alerts show 0 instead of "No data" before the first duplicate/retry/DLQ', async (t) => {
+  if (skipUnlessInfra(t)) return;
+  const topic = `s2-zero-${randomUUID()}`;
+  const groupId = `s2-${randomUUID()}`;
+  const registry = new client.Registry();
+  await start(t, { groupId, topics: [topic], handler: recordEffect, registry });
+  const text = await registry.metrics();
+  assert.match(text, new RegExp(`consumer_duplicates_skipped_total\\{consumer="${groupId}"\\} 0`));
+  assert.match(text, new RegExp(`consumer_retries_total\\{consumer="${groupId}"\\} 0`));
+  assert.match(text, new RegExp(`dlq_messages_total\\{topic="${topic}",consumer="${groupId}"\\} 0`));
+});
