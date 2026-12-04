@@ -67,6 +67,10 @@ join, get admitted, reserve, and another signed-in user can neither use the toke
 `unavailable`, `timeout`. `gateway_auth_requests_total{step,outcome}`: `code`/`verify` by `sent`, `signed_in`,
 `rate_limited`, `invalid_code`, `too_many_attempts`, `bad_request`, `mail_unavailable`.
 
+The FlashGate overview dashboard charts the first two on its **Booking path** row (token checks / s by outcome,
+gateway -> booking failures / s). `GatewayUpstreamErrors` and `AdmissionTokensRejected` (most token checks failing,
+usually an `ADMISSION_SECRET` mismatch) page; `docs/runbooks/booking-path.md` says what to check for each.
+
 Env: `PORT` (3003), `REDIS_URL`, `ADMISSION_SECRET` (required, same as admission), `BOOKING_URL`
 (`http://localhost:3004`; compose sets `http://booking:3004`), `BOOKING_TIMEOUT_MS` (5000).
 Sign-in: `SESSION_SECRET` (same as ingress; generated on the AWS host), `SESSION_TTL_SECONDS` (43200),
@@ -90,5 +94,5 @@ token (`401`). `PAY=1` also starts payment.
 - [x] Core logic: signature, expiry, user/event binding, single use, proxy to booking (J2)
 - [x] Tests: every contract error code, same-key retry, 50-way race on one token, upstream down/slow, metrics
 - [x] Integration with real admission tokens + booking, checked in compose (I1)
-- [ ] Metrics & dashboard panel
+- [x] Metrics & dashboard panel: token checks and booking failures on the overview's Booking path row, with alerts and a runbook
 - [x] Passwordless sign-in: emailed code, session cookie, bookings bound to the signed-in user (#77)
