@@ -1,4 +1,8 @@
 // See and replay messages a consumer parked in a DLQ (runbook: docs/runbooks/dlq.md).
+// It lives in packages/common, which every service image includes, so on a server it runs inside any consumer
+// container with that container's own DATABASE_URL and KAFKA_BROKERS:
+//   docker exec infra-saga-1 node packages/common/scripts/dlq.mjs list --consumer saga
+// On a laptop with the compose stack: npm run dlq -- <command> (from the repo root).
 //
 //   npm run dlq -- list [--consumer saga]
 //   npm run dlq -- replay --consumer saga --event-id <uuid> [--event-id <uuid> ...] [--dry-run]
@@ -8,7 +12,7 @@
 // Replay sends the original message back to its topic. Safe to repeat: consumers drop eventIds they already handled.
 // Fix the cause first, or the message just fails again and is parked again.
 // Env: DATABASE_URL, KAFKA_BROKERS (defaults: the local compose stack).
-import { createKafka, createPool, listDlq, replayDlq } from '@flashgate/common';
+import { createKafka, createPool, listDlq, replayDlq } from '../src/index.js';
 
 const [cmd, ...rest] = process.argv.slice(2);
 const opt = (name) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };

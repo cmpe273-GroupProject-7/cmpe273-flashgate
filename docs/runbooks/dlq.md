@@ -10,7 +10,14 @@ What a parked message means depends on the consumer:
 | notification | The user does not get that message (booked / failed / expired). | Same day |
 | projector | The seats-left count is not refreshed for that event until the next event for the same concert (it recounts from Postgres). | Low |
 
-Tools (from the repo root, with the stack's `DATABASE_URL` and `KAFKA_BROKERS`):
+Tools. On a server (AWS), run them **inside any consumer container** (saga, notification or projector): the script ships in every service image and uses the container's own connection settings, since Kafka and Postgres are not reachable from the host:
+
+```bash
+docker exec infra-saga-1 node packages/common/scripts/dlq.mjs list --consumer saga
+docker exec infra-saga-1 node packages/common/scripts/dlq.mjs replay --consumer saga --event-id <uuid> --dry-run
+```
+
+On a laptop with the compose stack, from the repo root:
 
 ```bash
 npm run dlq -- list [--consumer saga]                          # what is parked, newest first, with the error
