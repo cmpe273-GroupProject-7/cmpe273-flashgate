@@ -466,7 +466,8 @@ button:hover:not(:disabled) {
     margin-bottom: 36px;
   }
 
-  .header-nav .secondary-button {
+}
+
+.header-nav .secondary-button {
   margin-top: 0;
-  }
 }
