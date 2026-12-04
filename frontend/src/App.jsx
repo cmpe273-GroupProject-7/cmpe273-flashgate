@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { getEvents, joinQueue } from './api'
+import { getEvents, getMe, joinQueue, logout } from './api'
 import WaitingRoom from './WaitingRoom'
 import Checkout from './Checkout'
 import BookingResult from './BookingResult'
+import SignIn from './SignIn'
 import './App.css'
 
 function normalizeEvents(data) {
@@ -16,7 +17,8 @@ export default function App() {
   const [loading, setLoading] = useState(true)
   const [eventsError, setEventsError] = useState('')
   const [eventId, setEventId] = useState('')
-  const [userId, setUserId] = useState('')
+  const [user, setUser] = useState(null)
+  const [pendingEventId, setPendingEventId] = useState('')
   const [queueToken, setQueueToken] = useState('')
   const [admissionToken, setAdmissionToken] = useState('')
   const [holdId, setHoldId] = useState('')
@@ -37,27 +39,23 @@ export default function App() {
         if (active) setLoading(false)
       })
 
+    getMe()
+      .then((me) => {
+        if (active) setUser(me)
+      })
+      .catch(() => {})
+
     return () => {
       active = false
     }
   }, [])
 
-  async function handleJoin(event) {
-    event.preventDefault()
+  async function joinEvent(selectedEvent, signedInUser) {
     setJoinError('')
-
-    const selectedEvent = eventId.trim()
-    const selectedUser = userId.trim()
-
-    if (!selectedEvent || !selectedUser) {
-      setJoinError('Enter both an event ID and a user ID.')
-      return
-    }
-
     setJoining(true)
 
     try {
-      const result = await joinQueue(selectedEvent, selectedUser)
+      const result = await joinQueue(selectedEvent, signedInUser.userId)
 
       if (!result?.queueToken) {
         throw new Error('The server did not return a queue token.')
@@ -66,10 +64,55 @@ export default function App() {
       setEventId(selectedEvent)
       setQueueToken(result.queueToken)
     } catch (err) {
-      setJoinError(err.message)
+      if (err.code === 'sign_in_required') {
+        setUser(null)
+        setPendingEventId(selectedEvent)
+      } else {
+        setJoinError(err.message)
+      }
     } finally {
       setJoining(false)
     }
+  }
+
+  function handleJoin(event) {
+    event.preventDefault()
+    setJoinError('')
+
+    const selectedEvent = eventId.trim()
+
+    if (!selectedEvent) {
+      setJoinError('Select an event or enter its ID.')
+      return
+    }
+
+    if (!user) {
+      setPendingEventId(selectedEvent)
+      return
+    }
+
+    joinEvent(selectedEvent, user)
+  }
+
+  function handleSignedIn(signedInUser) {
+    const selectedEvent = pendingEventId
+    setUser(signedInUser)
+    setPendingEventId('')
+    joinEvent(selectedEvent, signedInUser)
+  }
+
+  function handleCancelSignIn() {
+    setPendingEventId('')
+  }
+
+  async function handleSignOut() {
+    try {
+      await logout()
+    } catch {
+      // The cookie may already be gone; sign out locally anyway.
+    }
+    setUser(null)
+    handleBackToEvents()
   }
 
   function handleBackToEvents() {
@@ -104,6 +147,18 @@ export default function App() {
           <button type="button" onClick={handleBrowseEvents}>
             Browse Events
           </button>
+          {user && (
+            <>
+              <span className="header-label">{user.email}</span>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={handleSignOut}
+              >
+                Sign out
+              </button>
+            </>
+          )}
         </nav>
       </header>
 
@@ -115,7 +170,7 @@ export default function App() {
       ) : admissionToken ? (
         <Checkout
           eventId={eventId}
-          userId={userId}
+          userId={user?.userId ?? ''}
           admissionToken={admissionToken}
           onPaymentStarted={setHoldId}
           onBack={handleBackToEvents}
@@ -126,6 +181,12 @@ export default function App() {
           eventId={eventId}
           onCheckout={setAdmissionToken}
           onLeave={handleBackToEvents}
+        />
+      ) : pendingEventId ? (
+        <SignIn
+          eventId={pendingEventId}
+          onSignedIn={handleSignedIn}
+          onCancel={handleCancelSignIn}
         />
       ) : (
         <>
@@ -239,7 +300,12 @@ export default function App() {
 
           {page === "events" && <section className="join-section">
             <h2>Join the waiting room</h2>
-            <p>Enter your event ID and user ID to get started.</p>
+            <p>
+              Select an event above or enter its ID.
+              {user
+                ? ` You're signed in as ${user.email}.`
+                : " You'll sign in with your email when you join."}
+            </p>
 
             <form onSubmit={handleJoin} className="join-form">
               <label htmlFor="event-id">Event ID</label>
@@ -248,16 +314,6 @@ export default function App() {
                 value={eventId}
                 onChange={(event) => setEventId(event.target.value)}
                 placeholder="Enter event ID"
-                required
-                maxLength={64}
-              />
-
-              <label htmlFor="user-id">User ID</label>
-              <input
-                id="user-id"
-                value={userId}
-                onChange={(event) => setUserId(event.target.value)}
-                placeholder="Enter user ID"
                 required
                 maxLength={64}
               />

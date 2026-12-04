@@ -465,4 +465,8 @@ button:hover:not(:disabled) {
   .how-it-works {
     margin-bottom: 36px;
   }
+
+  .header-nav .secondary-button {
+  margin-top: 0;
+  }
 }
