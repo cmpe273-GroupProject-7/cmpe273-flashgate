@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Redis } from 'ioredis';
 import { applyBookingEvent } from '../src/projector.js';
+import { initializeReadModel } from '../src/bootstrap.js';
 
 const redis = new Redis(
   process.env.REDIS_URL || 'redis://127.0.0.1:6381',
@@ -10,9 +11,14 @@ const redis = new Redis(
 );
 
 const eventId = `u4-test-${randomUUID()}`;
-const tag = `{evt:${eventId}}`;
-const availabilityKey = `${tag}:avail`;
-const processedKey = `${tag}:projector:processed`;
+const availabilityKey = `{evt:${eventId}}:avail`;
+
+// Stands in for Postgres: the seat counts the database holds right now.
+let truth = { available: 10, held: 0, sold: 0 };
+const count = async (_pool, id) => {
+  assert.equal(id, eventId, 'counts the event named in the payload');
+  return { ...truth };
+};
 
 function makeEvent(type, ticketIds = ['ticket-1']) {
   return {
@@ -34,72 +40,39 @@ async function counts() {
 
 before(async () => {
   await redis.connect();
-  await redis.hset(
-    availabilityKey,
-    'available', 10,
-    'held', 0,
-    'sold', 0
-  );
 });
 
 after(async () => {
-  await redis.del(availabilityKey, processedKey);
+  await redis.del(availabilityKey);
   redis.disconnect();
 });
 
-test('booking-created moves available tickets to held', async () => {
-  const result = await applyBookingEvent(
-    redis,
-    makeEvent('booking-created')
-  );
-
-  assert.equal(result, 'applied');
-  assert.deepEqual(await counts(), {
-    available: 9,
-    held: 1,
-    sold: 0,
-  });
+test('an event writes the true counts for its concert', async () => {
+  truth = { available: 9, held: 1, sold: 0 };
+  assert.equal(await applyBookingEvent(redis, makeEvent('booking-created'), { count }), 'applied');
+  assert.deepEqual(await counts(), truth);
 });
 
-test('booking-confirmed moves held tickets to sold', async () => {
-  const result = await applyBookingEvent(
-    redis,
-    makeEvent('booking-confirmed')
-  );
-
-  assert.equal(result, 'applied');
-  assert.deepEqual(await counts(), {
-    available: 9,
-    held: 0,
-    sold: 1,
-  });
+test('order does not matter: booking-confirmed before booking-created still ends at the truth', async () => {
+  truth = { available: 8, held: 0, sold: 2 };
+  await applyBookingEvent(redis, makeEvent('booking-confirmed'), { count });
+  await applyBookingEvent(redis, makeEvent('booking-created'), { count });
+  assert.deepEqual(await counts(), truth, 'a +1/-1 projection would have gone negative here');
 });
 
-test('duplicate Kafka event is ignored', async () => {
+test('the same event twice (redelivery, replay from the start of the topic) changes nothing', async () => {
+  truth = { available: 7, held: 1, sold: 2 };
   const event = makeEvent('booking-created');
-
-  assert.equal(await applyBookingEvent(redis, event), 'applied');
-  assert.equal(await applyBookingEvent(redis, event), 'duplicate');
-
-  assert.deepEqual(await counts(), {
-    available: 8,
-    held: 1,
-    sold: 1,
-  });
+  await applyBookingEvent(redis, event, { count });
+  await applyBookingEvent(redis, event, { count });
+  assert.deepEqual(await counts(), truth);
 });
 
-test('inventory-released returns held tickets to available', async () => {
-  const result = await applyBookingEvent(
-    redis,
-    makeEvent('inventory-released')
-  );
-
-  assert.equal(result, 'applied');
-  assert.deepEqual(await counts(), {
-    available: 9,
-    held: 0,
-    sold: 1,
-  });
+test('drift heals: wrong numbers in Redis are replaced by the next event', async () => {
+  await redis.hset(availabilityKey, 'available', 0, 'held', 0, 'sold', 500);
+  truth = { available: 71, held: 0, sold: 429 };
+  await applyBookingEvent(redis, makeEvent('inventory-released'), { count });
+  assert.deepEqual(await counts(), truth);
 });
 
 test('invalid event payload is rejected', async () => {
@@ -111,14 +84,31 @@ test('invalid event payload is rejected', async () => {
         eventId,
         ticketIds: [],
       },
-    }),
+    }, { count }),
     /Invalid projector event payload/
   );
 });
 
 test('unknown event type is rejected', async () => {
   await assert.rejects(
-    applyBookingEvent(redis, makeEvent('unknown-event')),
+    applyBookingEvent(redis, makeEvent('unknown-event'), { count }),
     /Unsupported event type/
   );
+});
+
+test('start-up overwrites stale counts from Postgres (it no longer keeps old values)', async () => {
+  await redis.hset(availabilityKey, 'available', 0, 'held', 0, 'sold', 500);
+  const pool = {
+    query: async () => ({
+      rows: [{ id: eventId, name: 'Test', venue: 'Hall', starts_at: new Date(), price_cents: 1000, available: 71, held: 0, sold: 429 }],
+    }),
+  };
+  const listBefore = await redis.get('events:list');
+  try {
+    assert.equal(await initializeReadModel(pool, redis), 1);
+    assert.deepEqual(await counts(), { available: 71, held: 0, sold: 429 });
+  } finally {
+    // events:list is shared with the running stack; put back what was there.
+    if (listBefore) await redis.set('events:list', listBefore); else await redis.del('events:list');
+  }
 });
