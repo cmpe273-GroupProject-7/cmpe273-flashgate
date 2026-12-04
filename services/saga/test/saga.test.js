@@ -2,7 +2,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validateEnvelope } from '@flashgate/common';
-import { runDue, readConfig, backoffMs, releaseReasonFor, paymentKey, RESULTS } from '../src/saga.js';
+import { runDue, readConfig, backoffMs, releaseReasonFor, paymentKey, RESULTS, createChargeLimiter } from '../src/saga.js';
 import {
   tryIsolatedPool, fakePayment, fakeInventory, startBooking, deliver, state, outboxRows, makeDue, sleep, DATABASE_URL,
 } from './helpers.js';
@@ -65,6 +65,8 @@ test('helpers: backoff, release reasons, scoped payment key, config', () => {
   assert.equal(releaseReasonFor('cancelled'), 'PAYMENT_TIMEOUT');
   assert.equal(paymentKey('h1', 'k'), 'h1:k');
   assert.equal(readConfig({}).paymentTimeoutMs, 60000);
+  assert.equal(readConfig({}).maxChargeAgeMs, 15 * 60 * 1000);
+  assert.equal(readConfig({}).chargeRatePerSec, 20);
   assert.throws(() => readConfig({ SAGA_PAYMENT_TIMEOUT_MS: 'soon' }), /SAGA_PAYMENT_TIMEOUT_MS/);
 });
 
@@ -333,4 +335,77 @@ test('a release while the saga handles the payment is left to the saga: it still
   // The echo of the saga's own release (reason PAYMENT_FAILED) changes nothing.
   assert.equal(await deliver(pool, 'inventory-released', released(hold.holdId, 'PAYMENT_FAILED')), 'ignored');
   assert.equal((await state(pool, hold.holdId)).release_reason, 'PAYMENT_FAILED');
+});
+
+// ---- 2.3: no charge long after checkout, and no stampede on the payment provider ----
+const ageBooking = (holdId, minutes) => pool.query(`UPDATE saga_state SET created_at = now() - make_interval(mins => $2) WHERE hold_id = $1`, [holdId, minutes]);
+
+test('payment down longer than the max charge age: no new charge, seats kept while payment is unreachable, released once it answers', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const hold = await startBooking(pool);
+  payment.down = true;
+  await pass();
+  await ageBooking(hold.holdId, 20); // the booking started 20 min ago; the charge never got through
+  await makeDue(pool, hold.holdId);
+  await pass();
+  const waiting = await state(pool, hold.holdId);
+  assert.deepEqual([waiting.status, waiting.outcome], ['PAYMENT_PENDING', null], 'payment unreachable: cannot ask it, so keep the seats');
+  assert.match(waiting.last_error, /giveUp: .*503/);
+  const charges = payment.calls.filter((c) => c === 'POST /payments').length;
+
+  payment.down = false;
+  const s = await settle(hold.holdId);
+  assert.deepEqual([s.status, s.release_reason], ['RELEASED', 'PAYMENT_TIMEOUT']);
+  assert.equal(payment.calls.filter((c) => c === 'POST /payments').length, charges, 'no new charge after the max age');
+  assert.equal(payment.payments.size, 0, 'never charged');
+  assert.ok(results.includes(RESULTS.RELEASED_TIMEOUT));
+});
+
+test('max age reached but a lost charge had succeeded: the saga confirms, never releases a paid booking', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const hold = await startBooking(pool);
+  // The charge reached payment and succeeded, but its answer (and event) never reached the saga.
+  payment.payments.set(hold.holdId, { paymentId: 'pay_lost', holdId: hold.holdId, status: 'SUCCEEDED', idempotencyKey: paymentKey(hold.holdId, 'client-key-1') });
+  await ageBooking(hold.holdId, 20);
+  const s = await settle(hold.holdId);
+  assert.deepEqual([s.status, s.payment_id], ['CONFIRMED', 'pay_lost']);
+  assert.equal((await outboxRows(pool)).filter((r) => r.topic === 'booking-confirmed').length, 1);
+});
+
+test('a charge within the max age is sent normally (the give-up only applies to old bookings)', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const hold = await startBooking(pool);
+  await ageBooking(hold.holdId, 10);
+  await pass();
+  assert.ok((await state(pool, hold.holdId)).payment_deadline, 'charge sent');
+});
+
+test('rate limit: a backlog of charges goes out at most N per second per copy; the rest wait for the next pass, no attempt counted', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const holds = [];
+  for (let i = 0; i < 12; i++) holds.push(await startBooking(pool, { idempotencyKey: `k-${i}` }));
+  let clock = 0;
+  const limiter = createChargeLimiter(5, () => clock);
+  const first = await pass({ limiter, batchSize: 20 });
+  assert.equal(first.filter((r) => r.result === 'charge_sent').length, 5);
+  assert.equal(first.filter((r) => r.result === 'charge_deferred').length, 7);
+  const deferred = await pool.query(`SELECT attempts, next_attempt_at < now() + interval '2 seconds' AS soon FROM saga_state WHERE payment_deadline IS NULL`);
+  assert.ok(deferred.rows.every((r) => r.attempts === 0 && r.soon), 'deferred, not penalised, and due again shortly');
+  await sleep(300);
+  clock += 1000; // one second later: 5 more tokens
+  const second = await pass({ limiter, batchSize: 20 });
+  assert.equal(second.filter((r) => r.result === 'charge_sent').length, 5);
+  assert.equal(payment.payments.size, 10);
+});
+
+test('priority: bookings already decided (confirm) are finished before new charges', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const paid = await startBooking(pool, { idempotencyKey: 'paid' });
+  await pass();
+  await deliver(pool, 'payment-succeeded', { holdId: paid.holdId, paymentId: 'pay_p', amountCents: 10000 });
+  for (let i = 0; i < 5; i++) await startBooking(pool, { idempotencyKey: `new-${i}` });
+  // The new charges have been due for longer than the confirm, so only the priority rule puts the confirm first.
+  await pool.query(`UPDATE saga_state SET next_attempt_at = now() - interval '1 minute' WHERE hold_id <> $1`, [paid.holdId]);
+  const r = await pass({ batchSize: 1 });
+  assert.deepEqual(r.map((x) => [x.holdId, x.step]), [[paid.holdId, 'confirm']], 'the confirm goes first even with 5 newer charges due');
 });

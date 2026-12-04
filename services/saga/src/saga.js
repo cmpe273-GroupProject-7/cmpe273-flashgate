@@ -52,6 +52,12 @@ export function readConfig(e = process.env) {
   };
   return {
     paymentTimeoutMs: num('SAGA_PAYMENT_TIMEOUT_MS', 60000),
+    // A charge that could not be handed to payment within this long after the booking started is given up
+    // (cancel-first, then release as PAYMENT_TIMEOUT): nobody is charged long after they left checkout.
+    maxChargeAgeMs: num('SAGA_MAX_CHARGE_AGE_MS', 15 * 60 * 1000),
+    // At most this many charges per second per saga copy, so a backlog after an outage does not hit the payment
+    // provider all at once. Confirms, releases and cancels are not limited, and go first.
+    chargeRatePerSec: num('SAGA_CHARGE_RATE_PER_SEC', 20),
     leaseMs: num('SAGA_LEASE_MS', 30000),
     retryBaseMs: num('SAGA_RETRY_BASE_MS', 500),
     retryCapMs: num('SAGA_RETRY_CAP_MS', 30000),
@@ -178,7 +184,10 @@ const CLAIM = `
   UPDATE saga_state s SET next_attempt_at = now() + make_interval(secs => $1::float8 / 1000)
   FROM (SELECT hold_id FROM saga_state
         WHERE status = ANY($3) AND next_attempt_at <= now()
-        ORDER BY next_attempt_at LIMIT $2 FOR UPDATE SKIP LOCKED) due
+        -- Finish what is decided first (confirm/release: paid users get their tickets), then deadlines (cancel),
+        -- then new charges, so a backlog of charges never delays bookings that are already paid.
+        ORDER BY (outcome IS NULL), (payment_deadline IS NULL), next_attempt_at
+        LIMIT $2 FOR UPDATE SKIP LOCKED) due
   WHERE s.hold_id = due.hold_id
   RETURNING s.*, now() AS db_now`;
 
@@ -186,12 +195,50 @@ const CLAIM = `
  * One worker pass. deps: { pool, payment, inventory, config, log, onResult(result), onStepError(step) }.
  * `payment` / `inventory` are httpClient()s. Returns [{ holdId, step, result }].
  */
-export async function runDue({ pool, payment, inventory, config = readConfig({}), batchSize = 20, log = () => {}, onResult = () => {}, onStepError = () => {} }) {
+/**
+ * Token bucket for charges, per saga copy: `ratePerSec` tokens per second, at most `ratePerSec` saved up.
+ * take(n) returns how many of n charges may go now.
+ */
+export function createChargeLimiter(ratePerSec, now = () => Date.now()) {
+  let tokens = ratePerSec;
+  let last = now();
+  return {
+    take(n) {
+      const t = now();
+      tokens = Math.min(ratePerSec, tokens + ((t - last) / 1000) * ratePerSec);
+      last = t;
+      const allowed = Math.min(n, Math.floor(tokens));
+      tokens -= allowed;
+      return allowed;
+    },
+  };
+}
+
+/** Which step a claimed row needs next. */
+function stepFor(row, config) {
+  if (row.outcome) return row.outcome === 'CONFIRM' ? 'confirm' : 'release';
+  if (row.payment_deadline !== null) return 'cancel';
+  const age = new Date(row.db_now).getTime() - new Date(row.created_at).getTime();
+  return age > config.maxChargeAgeMs ? 'giveUp' : 'charge';
+}
+
+export async function runDue({ pool, payment, inventory, config = readConfig({}), batchSize = 20, limiter, log = () => {}, onResult = () => {}, onStepError = () => {} }) {
   const { rows } = await pool.query(CLAIM, [config.leaseMs, batchSize, ACTIVE]);
   const done = [];
-  await Promise.all(rows.map(async (row) => {
-    const step = row.outcome ? (row.outcome === 'CONFIRM' ? 'confirm' : 'release')
-      : row.payment_deadline === null ? 'charge' : 'cancel';
+  const steps = rows.map((row) => ({ row, step: stepFor(row, config) }));
+  // Charges over the rate wait for the next pass: put them back as due in a moment (no attempt counted), instead
+  // of leaving them leased for leaseMs.
+  const charges = steps.filter((x) => x.step === 'charge');
+  const allowed = limiter ? limiter.take(charges.length) : charges.length;
+  const deferred = new Set(charges.slice(allowed).map((x) => x.row.hold_id));
+  if (deferred.size > 0) {
+    await pool.query(
+      `UPDATE saga_state SET next_attempt_at = now() + interval '200 milliseconds' WHERE hold_id = ANY($1::uuid[])`,
+      [[...deferred]],
+    );
+    for (const id of deferred) done.push({ holdId: id, step: 'charge', result: 'charge_deferred' });
+  }
+  await Promise.all(steps.filter((x) => !deferred.has(x.row.hold_id)).map(async ({ row, step }) => {
     try {
       const result = await STEPS[step](row, { pool, payment, inventory, config, log });
       if (result && Object.values(RESULTS).includes(result)) onResult(result);
@@ -226,6 +273,25 @@ async function decide(pool, holdId, payment) {
 }
 
 const STEPS = {
+  /**
+   * The charge could not be handed to payment within maxChargeAgeMs (payment down for long): stop charging.
+   * Cancel-first, like the deadline: the charge may have reached payment with its answer lost, so ask payment.
+   * 404 = it never arrived -> release; CANCELLED/FAILED -> release; SUCCEEDED -> confirm (never release a paid
+   * booking). If payment still does not answer, keep the seats and ask again later; no new charge is sent.
+   */
+  async giveUp(row, { pool, payment, log }) {
+    const res = await payment('POST', `/payments/${row.hold_id}/cancel`);
+    if (res.status === 404) {
+      log('warn', 'charge not handed to payment in time, releasing', { holdId: row.hold_id });
+      await decide(pool, row.hold_id, { status: 'FAILED', failureReason: 'cancelled' });
+      return 'charge_given_up';
+    }
+    if (res.status !== 200) throw new TransientError(`give-up cancel answered ${res.status}`);
+    if (res.body.status === 'PROCESSING') throw new TransientError('payment still processing after cancel');
+    await decide(pool, row.hold_id, res.body);
+    return 'charge_given_up';
+  },
+
   /** Send the charge. Payment accepting it (202/200) starts the deadline; we save the deadline payment stored. */
   async charge(row, { pool, payment, config }) {
     const deadline = new Date(new Date(row.db_now).getTime() + config.paymentTimeoutMs).toISOString();
