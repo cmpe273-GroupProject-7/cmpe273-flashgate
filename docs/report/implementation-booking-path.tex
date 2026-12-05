@@ -92,6 +92,21 @@ booking replays the original hold. So a malformed or mismatched request can neve
 lost response can always be retried. The token stops at the gateway; booking receives the key and the token's
 \texttt{seq} for the FIFO check.
 
+\subsubsection{Sign-in: reservations bound to a person}
+
+Without sign-in, the user id is whatever the client sends, so an admission token that leaks (copied out of a browser,
+say) can be spent by someone else. The gateway therefore signs users in without a password. \texttt{POST\ /auth/code}
+emails a 6-digit code drawn with \texttt{crypto.randomInt} and keeps only its HMAC in Redis, for 10~minutes. One Lua
+script applies every limit atomically: one code per address every 30~s, five per hour, and 20 requests per client
+address per 10~minutes. \texttt{POST\ /auth/verify} compares and burns the code in one script, so a code works once and
+the fifth wrong guess burns it, even when the guesses arrive in parallel. Success sets a session cookie: an HS256 JWT
+\cite{r9} that is \texttt{HttpOnly} and \texttt{SameSite=Lax} (and \texttt{Secure} on AWS), valid for 12~h.
+
+Ingress then queues the signed-in user and ignores the user id in the body, and the gateway replaces the body's user id
+with the session's before the token check. A token issued to someone else fails the user check with \texttt{403} and is
+\textbf{not} burned, and booking answers \texttt{404} for another user's hold on Pay and status. Sign-in is optional by
+default (\texttt{AUTH\_REQUIRED=false}), so the load test and the drills run unchanged; one variable makes it mandatory.
+
 \subsubsection{Expiry and metrics}
 
 Every inventory instance runs an expiry worker. Every second it takes up to 100 \texttt{HELD} holds past

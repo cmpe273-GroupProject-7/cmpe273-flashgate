@@ -70,7 +70,22 @@ different key gets `409 token_already_used`; the same key is forwarded and booki
 malformed or mismatched request can never burn the real user's token, and a lost response can always be retried.
 The token stops at the gateway; booking receives the key and the token's `seq` for the FIFO check.
 
-### 4) Expiry and metrics
+### 4) Sign-in: reservations bound to a person
+
+Without sign-in, the user id is whatever the client sends, so an admission token that leaks (copied out of a browser,
+say) can be spent by someone else. The gateway therefore signs users in without a password. `POST /auth/code` emails
+a 6-digit code drawn with `crypto.randomInt` and keeps only its HMAC in Redis, for 10 minutes. One Lua script applies
+every limit atomically: one code per address every 30 s, five per hour, and 20 requests per client address per 10
+minutes. `POST /auth/verify` compares and burns the code in one script, so a code works once and the fifth wrong
+guess burns it, even when the guesses arrive in parallel. Success sets a session cookie: an HS256 JWT [r9] that is
+`HttpOnly` and `SameSite=Lax` (and `Secure` on AWS), valid for 12 h.
+
+Ingress then queues the signed-in user and ignores the user id in the body, and the gateway replaces the body's user
+id with the session's before the token check. A token issued to someone else fails the user check with `403` and is
+**not** burned, and booking answers `404` for another user's hold on Pay and status. Sign-in is optional by default
+(`AUTH_REQUIRED=false`), so the load test and the drills run unchanged; one variable makes it mandatory.
+
+### 5) Expiry and metrics
 
 Every inventory instance runs an expiry worker. Every second it takes up to 100 `HELD` holds past `expires_at`, oldest
 first, with `FOR UPDATE SKIP LOCKED`, and releases them with reason `EXPIRED`, so replicas share the work and skip
@@ -81,7 +96,7 @@ Booking and inventory time every transaction and export the DB latency, error an
 backpressure reads (Section III-D). A `sold_out` rolls its transaction back but is **not** counted as a DB error;
 otherwise a sell-out would look like database trouble and slow admission at the busiest moment.
 
-### 5) Testing
+### 6) Testing
 
 The three services have 45 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
 inventory, and one goes through the real gateway. The key ones:
@@ -97,7 +112,7 @@ Each guard was also removed on purpose to check that the tests catch it. Without
 holds "succeeded"; without the worker's lock, 200 holds were expired 580 times; with random hold ids, or without
 `ON CONFLICT DO NOTHING`, the retry tests failed.
 
-### 6) Trade-offs
+### 7) Trade-offs
 
 - **Derived ids instead of a distributed transaction.** Every crash window closes by a retry or by expiry. The one
   visible gap: after a crash with no retry, consumers can see `inventory-released` for a hold whose
