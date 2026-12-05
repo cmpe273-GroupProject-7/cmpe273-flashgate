@@ -1,7 +1,7 @@
-% Juilee's subsection of section V (Implementation) of the IEEE report, #78, plus the D4 paragraph for the evaluation.
+% Juilee's subsection of section V (Implementation) of the IEEE report, #78, including drill D4 (Table tab:drills points here).
 % LaTeX copy of implementation-booking-path.md (converted by hand). Keep the two in sync.
 % In the IEEEtran main file (with \usepackage{graphicx,booktabs,url} from architecture-integration.tex), put
-% \input{implementation-booking-path} inside section V, and paste the D4 paragraph next to D1--D3.
+% \input{implementation-booking-path} inside section V.
 % Merge the bibliography below into the report's single thebibliography (keys j1..j3, after r1..r9).
 
 \subsection{Booking path: gateway, booking and inventory}\label{sec:booking-path}
@@ -130,7 +130,7 @@ drift from the code.
 
 \subsubsection{Testing}
 
-The three services have 45 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
+The three services have 73 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
 inventory, and one goes through the real gateway. The key ones:
 
 \begin{itemize}
@@ -141,6 +141,9 @@ inventory, and one goes through the real gateway. The key ones:
 \item \textbf{Idempotency:} 20 concurrent reserves with one key give one hold and one event; a crash between hold and
   event is repaired by the retry; 10 concurrent Pays start one payment; 50 concurrent reserves with one token reach
   booking once.
+\item \textbf{Sign-in:} parallel wrong guesses never get more than five tries at one code, a spoofed
+  \texttt{X-Forwarded-For} does not escape the per-address limit, and another user's admission token is refused without
+  being burned.
 \end{itemize}
 
 Each guard was also removed on purpose to check that the tests catch it. Without \texttt{SKIP\ LOCKED} row locking, all
@@ -161,8 +164,9 @@ Each guard was also removed on purpose to check that the tests catch it. Without
   is future work.
 \end{itemize}
 
-% ---- For the evaluation: paste next to the D1--D3 paragraphs ----
-\textbf{D4, abandon a checkout.} On the full Docker stack, a user reserved 2 seats through the waiting room and never
+\subsubsection{Drill D4: abandon a checkout}\label{sec:d4}
+
+On the full Docker stack, a user reserved 2 seats through the waiting room and never
 paid, with holds shortened to 20~s. In 2 of 2 runs, all 30 checks passed:
 
 \begin{itemize}

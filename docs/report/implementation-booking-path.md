@@ -1,7 +1,7 @@
 # Report section: Implementation of the booking path (gateway, booking, inventory) (#78)
 
 > **Owner:** Juilee. This is Juilee's subsection of section V (Implementation, one subsection per slice) of the IEEE
-> report (#78), plus the D4 drill paragraph for the evaluation, to paste next to D1–D3. Section III-E/F gives the
+> report (#78), including drill D4, which the evaluation's drill table points to. Section III-E/F gives the
 > overview; this subsection adds the details. Citations `[j1]`–`[j3]` are new: merge them into the report's single
 > reference list (after `architecture-integration.md`'s `[r1]`–`[r9]`) and renumber.
 > The same text in LaTeX is in `implementation-booking-path.tex`.
@@ -108,7 +108,7 @@ the code.
 
 ### 6) Testing
 
-The three services have 45 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
+The three services have 73 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
 inventory, and one goes through the real gateway. The key ones:
 
 - **No oversell:** 1000 parallel holds through 4 inventory instances (separate connection pools) on 500 seats.
@@ -117,6 +117,8 @@ inventory, and one goes through the real gateway. The key ones:
   expire each exactly once.
 - **Idempotency:** 20 concurrent reserves with one key give one hold and one event; a crash between hold and event is
   repaired by the retry; 10 concurrent Pays start one payment; 50 concurrent reserves with one token reach booking once.
+- **Sign-in:** parallel wrong guesses never get more than five tries at one code, a spoofed `X-Forwarded-For` does
+  not escape the per-address limit, and another user's admission token is refused without being burned.
 
 Each guard was also removed on purpose to check that the tests catch it. Without `SKIP LOCKED` row locking, all 1000
 holds "succeeded"; without the worker's lock, 200 holds were expired 580 times; with random hold ids, or without
@@ -133,9 +135,9 @@ holds "succeeded"; without the worker's lock, 200 holds were expired 580 times; 
   times out (600 s). D4 and the load test both showed it (Section IV-B). Releasing the lease when a hold ends is
   future work.
 
-## For the evaluation, next to D1–D3
+### 8) Drill D4: abandon a checkout
 
-**D4, abandon a checkout.** On the full Docker stack, a user reserved 2 seats through the waiting room and never
+On the full Docker stack, a user reserved 2 seats through the waiting room and never
 paid, with holds shortened to 20 s. In 2 of 2 runs, all 30 checks passed:
 
 - the hold expired 2 s after its deadline (including the script's 1 s polling), and its seats were back on sale with
