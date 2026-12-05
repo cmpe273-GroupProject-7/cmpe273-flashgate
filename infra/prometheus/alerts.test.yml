@@ -39,3 +39,43 @@ tests:
     alert_rule_test:
       - eval_time: 6m
         alertname: AdmissionTokensRejected
+  # A saga message parked in the DLQ pages at once (no "for"), labelled with the consumer.
+  - interval: 15s
+    input_series:
+      - series: 'dlq_messages_total{consumer="saga",topic="payment-requested",service="saga"}'
+        values: '0 0 0 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: MessagesInDLQ
+      - eval_time: 1m
+        alertname: MessagesInDLQ
+        exp_alerts:
+          - exp_labels: { severity: critical, consumer: saga }
+            exp_annotations:
+              summary: "saga parked 1 message(s) in a DLQ"
+              description: "Messages failed every retry and were parked, so the bookings, messages or seat counts they carry are not processed. Find the cause, then replay (npm run dlq)."
+              runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/dlq.md#messagesindlq"
+  # Counters at 0 (as every consumer starts now): no DLQ alert.
+  - interval: 15s
+    input_series:
+      - series: 'dlq_messages_total{consumer="notification",topic="booking-confirmed",service="notification"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: MessagesInDLQ
+  # A message still failing after 2 minutes: warning, before anything is parked.
+  - interval: 15s
+    input_series:
+      - series: 'consumer_failing_messages{consumer="notification",service="notification"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ConsumerMessagesFailing
+      - eval_time: 3m
+        alertname: ConsumerMessagesFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, consumer: notification }
+            exp_annotations:
+              summary: "notification keeps failing on 1 message(s)"
+              description: "Messages are being retried and hold up their partition; they will be parked in the DLQ if this does not clear."
+              runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/dlq.md#consumermessagesfailing"

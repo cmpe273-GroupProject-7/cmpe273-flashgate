@@ -45,8 +45,10 @@ export async function knownMetrics() {
   const { registry } = createApp('infra-test');
   createDbMetrics(registry);
   for (const m of await registry.getMetricsAsJSON()) names.add(m.name);
-  for (const { name } of serviceDirs()) {
-    const dir = join(ROOT, 'services', name, 'src');
+  // Each service's own metrics, plus the shared ones defined in packages/common (e.g. the Kafka consumer's
+  // dlq_messages_total and consumer_failing_messages, which every consumer service exports).
+  const dirs = [...serviceDirs().map(({ name }) => join(ROOT, 'services', name, 'src')), join(ROOT, 'packages', 'common', 'src')];
+  for (const dir of dirs) {
     for (const f of readdirSync(dir).filter((x) => x.endsWith('.js'))) {
       for (const [, metric] of read(dir, f).matchAll(/name:\s*'([a-z_:][a-z0-9_:]*)'/g)) names.add(metric);
     }

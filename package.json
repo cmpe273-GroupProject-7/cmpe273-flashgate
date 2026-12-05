@@ -22,6 +22,7 @@
     "check:fifo": "node infra/scripts/check-fifo.mjs",
     "check:booking": "node infra/scripts/check-booking.mjs",
     "check:signin": "node infra/scripts/check-signin.mjs",
+    "dlq": "node packages/common/scripts/dlq.mjs",
     "verify:load": "node infra/scripts/verify-load.mjs"
   }
 }

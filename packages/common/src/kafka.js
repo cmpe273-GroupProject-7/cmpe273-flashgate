@@ -1,4 +1,7 @@
-import { Kafka, Partitioners, logLevel } from 'kafkajs';
+import kafkajs, { Kafka, Partitioners, logLevel } from 'kafkajs';
+
+// kafkajs is CommonJS; this one is only reachable through the default export.
+const { ConfigResourceTypes } = kafkajs;
 
 const ENVELOPE_FIELDS = ['eventId', 'type', 'version', 'occurredAt', 'aggregateId', 'payload'];
 
@@ -102,6 +105,9 @@ export const DEFAULT_PARTITIONS = 3;
  * after the change; do it when nothing is in flight (first deploy, or a quiet moment).
  *
  *   await ensureTopics(kafka, [{ topic: 'booking-created' }, { topic: 'booking-created.dlq', partitions: 1 }])
+ *
+ * A spec may carry `config` (topic settings, e.g. { 'retention.ms': 2592000000 }): set on create, and applied to an
+ * existing topic too, so a setting introduced later reaches topics created before it.
  */
 export async function ensureTopics(kafka, specs, {
   partitions = Number(process.env.KAFKA_TOPIC_PARTITIONS ?? DEFAULT_PARTITIONS),
@@ -135,6 +141,19 @@ export async function ensureTopics(kafka, specs, {
         still = short(await counts());
       }
       if (still.length > 0) throw new Error(`topics still below their partition count: ${still.map(([t]) => t).join(', ')}`);
+    }
+    // Topic settings. alterConfigs replaces the topic's dynamic settings with exactly these, which is what we want
+    // for topics only FlashGate configures; running it again with the same values changes nothing.
+    const withConfig = specs.filter((s) => s.config && Object.keys(s.config).length > 0);
+    if (withConfig.length > 0) {
+      await admin.alterConfigs({
+        validateOnly: false,
+        resources: withConfig.map((s) => ({
+          type: ConfigResourceTypes.TOPIC,
+          name: s.topic,
+          configEntries: Object.entries(s.config).map(([name, value]) => ({ name, value: String(value) })),
+        })),
+      });
     }
   } finally {
     await admin.disconnect();

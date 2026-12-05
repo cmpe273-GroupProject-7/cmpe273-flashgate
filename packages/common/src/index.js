@@ -110,3 +110,4 @@ export { createPool, withTransaction, DEFAULT_DATABASE_URL } from './db.js';
 export { createKafka, createProducer, createConsumer, validateEnvelope, parseEnvelope, EnvelopeError, ensureTopics, DEFAULT_PARTITIONS } from './kafka.js';
 export { startWithCleanup } from './shutdown.js';
 export { startIdempotentConsumer, backoffMs } from './consumer.js';
+export { listDlq, replayDlq } from './dlq.js';
