@@ -85,7 +85,7 @@ id with the session's before the token check. A token issued to someone else fai
 **not** burned, and booking answers `404` for another user's hold on Pay and status. Sign-in is optional by default
 (`AUTH_REQUIRED=false`), so the load test and the drills run unchanged; one variable makes it mandatory.
 
-### 5) Expiry and metrics
+### 5) Expiry, metrics and alerts
 
 Every inventory instance runs an expiry worker. Every second it takes up to 100 `HELD` holds past `expires_at`, oldest
 first, with `FOR UPDATE SKIP LOCKED`, and releases them with reason `EXPIRED`, so replicas share the work and skip
@@ -95,6 +95,16 @@ default.
 Booking and inventory time every transaction and export the DB latency, error and in-flight metrics that admission's
 backpressure reads (Section III-D). A `sold_out` rolls its transaction back but is **not** counted as a DB error;
 otherwise a sell-out would look like database trouble and slow admission at the busiest moment.
+
+The path is also watched end to end. A row of the Grafana overview follows a reservation through it: the gateway's
+token checks by outcome and its failed calls to booking, booking's reserve and Pay outcomes with holds created and
+payments started, and inventory's hold outcomes and expired holds. Each booking-path alert (booking 5xx, gateway
+cannot reach booking, slow or failing DB queries) links to a runbook with the first checks to make. We added one alert
+for a failure that returns `401`s rather than 5xx: an `ADMISSION_SECRET` rotated on admission but not on the gateway
+refuses every admitted user, and no 5xx alert notices. It fires when more than half of the token checks fail, with a
+traffic floor so a few forged tokens on an idle system do not page anyone; `promtool` unit tests check both cases.
+The internal inventory API is specified in OpenAPI, and a test fails if its routes, error codes or limits drift from
+the code.
 
 ### 6) Testing
 
