@@ -1,5 +1,5 @@
 import { createApp, log } from '@flashgate/common';
-import { runDue, httpClient, readConfig } from './saga.js';
+import { runDue, httpClient, readConfig, createChargeLimiter } from './saga.js';
 
 const SERVICE = 'saga';
 
@@ -63,6 +63,7 @@ export function buildApp({ pool, paymentUrl, inventoryUrl, config = readConfig({
     log: (level, msg, extra) => log(SERVICE, level, msg, extra),
     onResult: (result) => outcomes.inc({ result }),
     onStepError: (step) => stepErrors.inc({ step }),
+    limiter: createChargeLimiter(config.chargeRatePerSec),
   };
 
   let running = false;

@@ -25,7 +25,9 @@ Two halves, both driven by the `saga_state` table, so nothing important lives on
 The worker claims rows with a **lease** (`FOR UPDATE SKIP LOCKED`, `next_attempt_at = now + lease`): several saga copies share the work, and if a copy dies mid-step the row becomes due again when its lease ends.
 
 ### Rules
-- **Seats are released only for payment reasons:** card failed (`PAYMENT_FAILED`) or payment didn't finish by its deadline (`PAYMENT_TIMEOUT`). Never because the saga, payment or inventory was down: those steps are **retried forever** with backoff (and visible in metrics). Our outage shouldn't cost the user their seats.
+- **Seats are released only for payment reasons:** card failed (`PAYMENT_FAILED`) or payment didn't finish by its deadline (`PAYMENT_TIMEOUT`). A short outage of the saga, payment or inventory never costs the user their seats: steps are retried with backoff (and visible in metrics).
+- **No charge long after checkout:** if a charge could not be handed to payment within `SAGA_MAX_CHARGE_AGE_MS` (15 min) of the booking starting, the saga stops charging. Cancel-first, like the deadline: payment says it never got it (404) or cancelled → released as `PAYMENT_TIMEOUT` (the user gets the timeout message); it had succeeded → confirmed. While payment cannot be reached the seats stay held and no new charge is sent.
+- **No stampede on payment:** at most `SAGA_CHARGE_RATE_PER_SEC` (20) charges per second per saga copy; the rest wait for the next pass without counting as a failed attempt. Each pass finishes decided bookings (confirm, release) first, then deadlines, then new charges, so paid users get their tickets before a backlog of charges.
 - **The payment deadline starts when payment accepts the charge**, not when the user clicked Pay.
 - **No in-memory timers:** the deadline is a column; any saga copy enforces it.
 - **Every step is idempotent** (payment idempotency key, inventory confirm/release), so redoing a step after a crash is safe.
@@ -36,7 +38,9 @@ The worker claims rows with a **lease** (`FOR UPDATE SKIP LOCKED`, `next_attempt
 
 | What fails | What happens | Checked by |
 |---|---|---|
-| Payment service down when the user pays | Charge retried with backoff, unlimited; hold stays `PAYMENT_PENDING`; confirmed once payment is back | test + live drill (payment killed for 8s) |
+| Payment service down when the user pays | Charge retried with backoff; hold stays `PAYMENT_PENDING`; confirmed once payment is back | test + live drill (payment killed for 8s) |
+| Payment down for longer than 15 min | Stops charging; cancel-first; released as `PAYMENT_TIMEOUT` once payment answers (or confirmed if a lost charge had succeeded); never charged late | test |
+| Payment back after an outage with a backlog | Charges go out at most 20/s per copy; confirms and releases first | test |
 | Inventory down when confirming / releasing | Retried until it answers; one `booking-confirmed` | test |
 | Saga killed (all copies) | Events wait in Kafka, state in Postgres; after restart it continues | live drill (`kill -9` both copies) |
 | Saga copy dies mid-step | Lease ends, another copy redoes the step (idempotent) | test |
@@ -61,6 +65,8 @@ Live drill (real inventory, booking, payment, outbox-publisher, two saga copies,
 | `PAYMENT_URL` | `http://payment:3007` | Payment service |
 | `INVENTORY_URL` | `http://inventory:3005` | Inventory service |
 | `SAGA_PAYMENT_TIMEOUT_MS` | `60000` | Payment deadline, counted from when payment accepts the charge |
+| `SAGA_MAX_CHARGE_AGE_MS` | `900000` | Stop trying to hand a charge to payment this long after the booking started (then cancel-first and release) |
+| `SAGA_CHARGE_RATE_PER_SEC` | `20` | Charges per second per saga copy (token bucket); set to the payment provider's limit divided by the number of copies |
 | `SAGA_LEASE_MS` | `30000` | How long a claimed step is reserved for one saga copy |
 | `SAGA_RETRY_BASE_MS` / `SAGA_RETRY_CAP_MS` | `500` / `30000` | Backoff for failed steps (exponential, jittered, no limit on attempts) |
 | `SAGA_HTTP_TIMEOUT_MS` | `5000` | Timeout for each call to payment / inventory |
