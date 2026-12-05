@@ -20,7 +20,14 @@ instead of the dead token. A second Lua script swaps the user's token only if it
 | `GET /queue/stream?token=` | same payload as Server-Sent Events until admitted/expired |
 
 Metrics: `queue_joins_total{outcome}`, `queue_depth{event}`, plus HTTP latency and process metrics.
-Env: `PORT`, `REDIS_URL`, `STREAM_INTERVAL_MS` (1000), `DEFAULT_ADMIT_RATE` (10 users/s).
+Env: `PORT`, `REDIS_URL`, `STREAM_INTERVAL_MS` (1000), `DEFAULT_ADMIT_RATE` (10 users/s),
+`INGRESS_EVENT_CHECK` (`off`; `on` in the AWS override).
+
+**Only real events (#117).** With `INGRESS_EVENT_CHECK=on`, a join for an event that is not in `events:list` (written
+by the projector from Postgres) gets `404 unknown_event` and writes nothing to Redis, so made-up event ids cannot fill
+Redis or slow admission down. The list is cached for 5 s. If `events:list` is missing (projector not started), joins
+are allowed and a warning is logged: a read-model outage must not stop a sale. Off in dev because `check:fifo` and the
+k6 waiting-room test join throwaway events.
 
 ## Run / test
 ```bash

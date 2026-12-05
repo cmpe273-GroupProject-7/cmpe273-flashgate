@@ -42,6 +42,10 @@ services:
       GF_SERVER_ROOT_URL: https://${SITE_ADDRESS}/grafana/
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
 
+  # Real users only join real events (#117); dev leaves this off so check:fifo and k6 can use throwaway events.
+  ingress-1:        { environment: { INGRESS_EVENT_CHECK: "on" } }
+  ingress-2:        { environment: { INGRESS_EVENT_CHECK: "on" } }
+  ingress-3:        { environment: { INGRESS_EVENT_CHECK: "on" } }
   proxy:            { ports: !reset [] }
   admission:        { ports: !reset [] }
   # HTTPS only on AWS (Caddy), so the session cookie gets Secure.

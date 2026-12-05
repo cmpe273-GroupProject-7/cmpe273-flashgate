@@ -14,6 +14,9 @@ const { app } = buildApp({
   sessionSecret: env('SESSION_SECRET', 'dev-only-session-secret'),
   // true: joining needs a signed-in user. Off by default so k6 and the drills can still join with any userId.
   authRequired: env('AUTH_REQUIRED', 'false') === 'true',
+  // on: joins only for real events (#117). Off by default so check:fifo and the k6 waiting-room test can use
+  // throwaway event ids; the AWS override turns it on.
+  eventCheck: env('INGRESS_EVENT_CHECK', 'off') === 'on',
 });
 
 const server = start(app, SERVICE, PORT);
