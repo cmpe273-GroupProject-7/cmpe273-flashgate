@@ -53,6 +53,7 @@ The worker claims rows with a **lease** (`FOR UPDATE SKIP LOCKED`, `next_attempt
 | Hold expires or is cancelled before the user pays | `inventory-released` (`EXPIRED` / `CANCELLED`) moves `HELD` → `RELEASED` with that reason, so saga and inventory agree; a late Pay is ignored | test + Docker (abandoned hold) |
 | That release arrives before `booking-created` (topics are not ordered) | The row is created as `RELEASED`; the late `booking-created` can't make it `HELD` again | test |
 | A release of a hold whose payment the saga is handling | Not acted on (logged); the saga's own worker still decides with inventory. The echo of the saga's own release is ignored | test |
+| Payment failed, but the seats were confirmed outside the saga (direct call to inventory, hand edit, bug) | Logged `CONFIRMED WITHOUT OUR PAYMENT`, `saga_state` mirrors inventory (`CONFIRMED`, our `RELEASE` decision kept), `saga_outcomes_total{result="anomaly"}`; **no** `booking-confirmed`, because the user has not paid and the event needs a `paymentId`. Needs a human. Not expected: only the saga confirms, and only after a successful payment | test |
 | Paid but inventory refuses confirm (seats gone) | **Not** silently confirmed: logged `PAID BUT NOT CONFIRMED`, `saga_outcomes_total{result="anomaly"}`; needs a refund by a human. Not expected (payment-pending holds are never expired) | test |
 | SIGTERM | Finishes the message and the worker pass in flight, closes Kafka and Postgres | `startWithCleanup` |
 

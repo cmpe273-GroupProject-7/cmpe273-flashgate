@@ -402,9 +402,19 @@ const STEPS = {
       if (!wrote) return 'already_released';
       return row.release_reason === 'PAYMENT_TIMEOUT' ? RESULTS.RELEASED_TIMEOUT : RESULTS.RELEASED_FAILED;
     }
+    if (res.body.error === 'hold_confirmed') {
+      // Our payment failed or timed out, yet inventory says the seats are SOLD. Only the saga confirms holds, and
+      // only after a successful payment, so something outside the saga confirmed them (a direct call to inventory's
+      // internal API, a hand edit of the database, or a bug). We cannot undo that, so saga_state mirrors inventory
+      // (CONFIRMED) and a human reviews it. No booking-confirmed is written: the event requires a paymentId and the
+      // user has not paid, so telling them "your tickets are booked" would be wrong.
+      log('error', 'CONFIRMED WITHOUT OUR PAYMENT: inventory confirmed these seats outside the saga, needs review',
+        { holdId: row.hold_id, releaseReason: row.release_reason });
+      await finish(pool, row.hold_id, 'CONFIRMED', `confirmed without our payment (we decided RELEASE: ${row.release_reason}); needs review`);
+      return RESULTS.ANOMALY;
+    }
     log('error', 'inventory refused release', { holdId: row.hold_id, status: res.status, error: res.body.error });
-    await finish(pool, row.hold_id, res.body.error === 'hold_confirmed' ? 'CONFIRMED' : 'RELEASED',
-      `inventory refused release: ${res.status} ${res.body.error ?? ''}`);
+    await finish(pool, row.hold_id, 'RELEASED', `inventory refused release: ${res.status} ${res.body.error ?? ''}`);
     return RESULTS.ANOMALY;
   },
 };

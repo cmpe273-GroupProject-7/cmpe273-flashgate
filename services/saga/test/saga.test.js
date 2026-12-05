@@ -268,6 +268,23 @@ test('paid but inventory refuses confirm (seats gone): flagged as an anomaly, no
   assert.deepEqual(await outboxRows(pool), []);
 });
 
+test('payment failed but the seats were confirmed outside the saga: anomaly, mirrors inventory, no booking-confirmed', async (t) => {
+  if (skipIfNoPg(t)) return;
+  const hold = await startBooking(pool);
+  await pass();
+  // Someone confirmed the seats directly in inventory (not the saga), then our charge is declined.
+  inventory.holds.set(hold.holdId, { holdId: hold.holdId, eventId: 'evt-demo-1', userId: 'maya', status: 'CONFIRMED', ticketIds: ['101', '102'] });
+  await deliver(pool, 'payment-failed', { holdId: hold.holdId, reason: 'card_declined' });
+  results.length = 0;
+  await pass();
+  const s = await state(pool, hold.holdId);
+  assert.equal(s.status, 'CONFIRMED', 'saga_state agrees with inventory (rule: saga and hold agree)');
+  assert.equal(s.outcome, 'RELEASE', 'our own decision is kept for the review');
+  assert.match(s.last_error, /confirmed without our payment/);
+  assert.deepEqual(results, [RESULTS.ANOMALY], 'counted as an anomaly, so the SagaAnomaly alert fires');
+  assert.deepEqual(await outboxRows(pool), [], 'no booking-confirmed: the user has not paid');
+});
+
 test('payment-requested before booking-created (or without it): still works, ticket ids come from inventory', async (t) => {
   if (skipIfNoPg(t)) return;
   const holdId = (await import('node:crypto')).randomUUID();
