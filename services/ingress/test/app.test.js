@@ -73,3 +73,50 @@ test('metrics expose queue_joins_total and queue_depth', async (t) => {
     assert.match(text, new RegExp(`queue_depth\\{.*event="${eventId}".*\\} 1`));
   } finally { await cleanup(redis, eventId); }
 });
+
+// ---- #117: joins only for real events ----
+test('event check: unknown event 404, known event joins, bad id still 400; the list is cached', async (t) => {
+  if (!redis) return t.skip(`Redis not reachable at ${REDIS_URL}`);
+  const listKey = `test:events:list:${uniqueEvent()}`;
+  const real = uniqueEvent(), fake = uniqueEvent();
+  let clock = 0;
+  const { app } = buildApp({ redis, eventCheck: true, eventListKey: listKey, eventListCacheMs: 5000, now: () => clock });
+  const srv = app.listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const join = (eventId, userId = 'u1') => fetch(`${url}/queue/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ eventId, userId }) });
+  try {
+    await redis.set(listKey, JSON.stringify({ events: [{ id: real }] }));
+    const ok = await join(real);
+    assert.equal(ok.status, 200);
+    const no = await join(fake);
+    assert.equal(no.status, 404);
+    assert.equal((await no.json()).error, 'unknown_event');
+    assert.equal(await redis.exists(keys.queue(fake)), 0, 'nothing written to Redis for a fake event');
+    assert.equal((await join('bad id!')).status, 400, 'format errors keep their 400');
+
+    // A new event appears: within the cache window it is still unknown, after it the join works.
+    await redis.set(listKey, JSON.stringify({ events: [{ id: real }, { id: fake }] }));
+    assert.equal((await join(fake)).status, 404, 'cached list');
+    clock += 5001;
+    assert.equal((await join(fake)).status, 200, 'refreshed list');
+  } finally { srv.close(); await redis.del(listKey); await cleanup(redis, real); await cleanup(redis, fake); }
+});
+
+test('event check: if the event list is missing (projector down) joins are allowed, not blocked', async (t) => {
+  if (!redis) return t.skip(`Redis not reachable at ${REDIS_URL}`);
+  const eventId = uniqueEvent();
+  const { app } = buildApp({ redis, eventCheck: true, eventListKey: `test:missing:${eventId}` });
+  const srv = app.listen(0);
+  try {
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}/queue/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ eventId, userId: 'u1' }) });
+    assert.equal(res.status, 200);
+  } finally { srv.close(); await cleanup(redis, eventId); }
+});
+
+test('event check off (the default): any event can be joined, as check:fifo and k6 need', async (t) => {
+  if (!redis) return t.skip(`Redis not reachable at ${REDIS_URL}`);
+  const eventId = uniqueEvent();
+  try {
+    assert.equal((await post('/queue/join', { eventId, userId: 'u1' })).status, 200);
+  } finally { await cleanup(redis, eventId); }
+});

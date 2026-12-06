@@ -33,7 +33,9 @@ const { app, controller } = buildApp({
   minRate: Number(env('ADMIT_MIN_RATE', '1')),
   burst: Number(env('ADMIT_BURST', env('ADMIT_RATE', '10'))),
   maxInflight: Number(env('ADMIT_MAX_INFLIGHT', '200')) || Infinity, // 0 = no cap
-  leaseSeconds: Number(env('ADMIT_LEASE_SECONDS', '600')),
+  // A slot lasts as long as the admission token by default (#117): after the token expires the user can no longer
+  // reserve, so holding their slot longer only keeps others out.
+  leaseSeconds: Number(env('ADMIT_LEASE_SECONDS', env('ADMISSION_TOKEN_TTL_SECONDS', '300'))),
   feedback,
   maxBatch: Number(env('ADMIT_MAX_BATCH', '500')),
   tickMs: Number(env('ADMIT_TICK_MS', '200')),
