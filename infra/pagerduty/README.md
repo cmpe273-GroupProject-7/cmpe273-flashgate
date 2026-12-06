@@ -44,8 +44,9 @@ The booking path alerts (`BookingHighErrorRate` to `DatabaseErrors`) carry a `ru
 `docs/runbooks/booking-path.md`; PagerDuty shows it in the incident's details as `runbook`. Rule changes can be
 unit-tested with promtool: see the header of `infra/prometheus/alerts.test.yml`.
 
-The oversell check itself lives in Postgres (the sale dashboard's oversell panel), not in Prometheus;
-`SagaAnomaly` is the Prometheus-side signal that something did not reconcile.
+The oversell check is defined in Postgres (the sale dashboard's view `grafana.oversell`); the saga reads it and exports
+`oversold_seats`, so `OversellDetected` pages on any oversold seat (#118). `SagaAnomaly` is the other signal that
+something did not reconcile.
 
 ## Turning it on (needs a PagerDuty account)
 

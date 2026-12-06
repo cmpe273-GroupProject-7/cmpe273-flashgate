@@ -79,3 +79,106 @@ tests:
               summary: "notification keeps failing on 1 message(s)"
               description: "Messages are being retried and hold up their partition; they will be parked in the DLQ if this does not clear."
               runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/dlq.md#consumermessagesfailing"
+  # #118 oversell: pages at once (no "for"), per event; two saga copies report the same value, max() keeps one alert.
+  - interval: 15s
+    input_series:
+      - series: 'oversold_seats{event="evt-a",service="saga",instance="saga-1"}'
+        values: '0 0 2 2 2 2'
+      - series: 'oversold_seats{event="evt-a",service="saga",instance="saga-2"}'
+        values: '0 0 2 2 2 2'
+      - series: 'oversold_seats{event="evt-b",service="saga",instance="saga-1"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: OversellDetected
+      - eval_time: 30s
+        alertname: OversellDetected
+        exp_alerts:
+          - exp_labels: { severity: critical, event: evt-a }
+            exp_annotations:
+              summary: "2 seat(s) oversold for evt-a"
+              description: "A buyer paid for a seat that is not sold to them, or more seats are sold than the event has (the sale dashboard's oversell view). This must never happen."
+              runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#overselldetected"
+  # Oversell check cannot read the view for 10 minutes: warning. A short gap at startup does not fire.
+  - interval: 1m
+    input_series:
+      - series: 'oversell_check_ok{service="saga"}'
+        values: '0 0 0 1x20'
+      - series: 'oversell_check_ok{service="saga",instance="b"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OversellCheckNotRunning
+  - interval: 1m
+    input_series:
+      - series: 'oversell_check_ok{service="saga"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: OversellCheckNotRunning
+      - eval_time: 11m
+        alertname: OversellCheckNotRunning
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The oversell check cannot read Postgres, so oversell would go unnoticed"
+              description: "The saga cannot read grafana.oversell (view missing or query failing); OversellDetected cannot fire until it can."
+              runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#oversellchecknotrunning"
+  # Payment worker failing a batch every second (its error backoff) for minutes: warning after 2m.
+  - interval: 15s
+    input_series:
+      - series: 'payment_worker_errors_total{service="payment"}'
+        values: '0+15x40'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PaymentWorkerFailing
+      - eval_time: 5m
+        alertname: PaymentWorkerFailing
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The payment worker keeps failing (1 failed batches/s)"
+              description: "Accepted charges are not being processed, so users wait at checkout until the saga's payment deadline releases their seats."
+              runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#paymentworkerfailing"
+  # One failed batch (a Postgres blip): no alert.
+  - interval: 15s
+    input_series:
+      - series: 'payment_worker_errors_total{service="payment"}'
+        values: '0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PaymentWorkerFailing
+  # Saga charge steps failing for minutes (payment down): warning per step after 3m; confirm steps that recovered: none.
+  - interval: 15s
+    input_series:
+      - series: 'saga_step_errors_total{step="charge",service="saga"}'
+        values: '0+3x40'
+      - series: 'saga_step_errors_total{step="confirm",service="saga"}'
+        values: '0 2 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SagaStepsFailing
+      - eval_time: 6m
+        alertname: SagaStepsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, step: charge }
+            exp_annotations:
+              summary: "Saga charge steps keep failing (200m/s)"
+              description: "Bookings are not moving through this step (charge, cancel, confirm, release or give-up); the saga retries with backoff."
+              runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#sagastepsfailing"
+  # Outbox publisher failing (Kafka down) for minutes: warning after 2m.
+  - interval: 15s
+    input_series:
+      - series: 'outbox_publish_errors_total{service="outbox-publisher"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OutboxPublishFailing
+      - eval_time: 5m
+        alertname: OutboxPublishFailing
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The outbox publisher keeps failing to send events to Kafka (333.3m failed batches/s)"
+              description: "Events wait in the outbox, so payments, confirmations and seat counts are delayed. OutboxLagging pages if it lasts."
+              runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#outboxpublishfailing"
