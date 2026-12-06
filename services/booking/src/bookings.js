@@ -22,6 +22,7 @@ import { withTransaction } from '@flashgate/common';
 const ID_RE = /^[A-Za-z0-9_.@-]{1,64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IDEMPOTENCY_KEY_RE = /^[!-~]{1,200}$/; // printable ASCII, no spaces (same rule as the gateway)
+const QUEUE_TOKEN_RE = /^[A-Za-z0-9_.-]{1,256}$/; // the waiting room's queue token (base64url parts joined by '.')
 export const MAX_QUANTITY = 4;
 
 export class BookingError extends Error {
@@ -89,9 +90,12 @@ export class BookingService {
 
   /**
    * POST /bookings/reserve. Returns `{ status: 201, body: { holdId, ticketIds, expiresAt }, replayed }`.
-   * @param {{ eventId: string, userId: string, quantity: number, idempotencyKey: string }} req
+   * `queueToken` (X-Admission-Queue-Token from the gateway) only rides along in booking-created, so the saga can
+   * free the user's admission slot when the booking ends (#117). Missing or malformed -> left out, never an error:
+   * the slot then times out by itself.
+   * @param {{ eventId: string, userId: string, quantity: number, idempotencyKey: string, queueToken?: string }} req
    */
-  async reserve({ eventId, userId, quantity, idempotencyKey }) {
+  async reserve({ eventId, userId, quantity, idempotencyKey, queueToken }) {
     checkKey(idempotencyKey);
     if (typeof eventId !== 'string' || !ID_RE.test(eventId)) throw bad(`eventId must match ${ID_RE}`);
     if (typeof userId !== 'string' || !ID_RE.test(userId)) throw bad(`userId must match ${ID_RE}`);
@@ -123,6 +127,7 @@ export class BookingService {
         ticketIds: hold.ticketIds,
         amountCents: event.price_cents * hold.ticketIds.length,
         expiresAt: hold.expiresAt,
+        ...(typeof queueToken === 'string' && QUEUE_TOKEN_RE.test(queueToken) ? { queueToken } : {}),
       };
       await tx.query(
         `INSERT INTO outbox (event_id, topic, key, payload) VALUES ($1, 'booking-created', $2, $3)

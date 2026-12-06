@@ -156,11 +156,13 @@ export function buildApp({
     }
     checks.inc({ outcome: result.retry ? 'retry' : 'admitted' });
     // Booking trusts these: only the gateway can reach it. seq lets booking record admission order (FIFO proof).
+    // The queue token goes into booking-created so the saga can free the admission slot when the booking ends (#117).
     await forward(req, res, '/bookings/reserve', {
       ...idempotencyHeader(req),
       ...user,
       'X-Admission-Jti': result.claims.jti,
       'X-Admission-Seq': String(result.claims.seq),
+      ...(typeof result.claims.qt === 'string' ? { 'X-Admission-Queue-Token': result.claims.qt } : {}),
     });
   }));
 

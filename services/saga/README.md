@@ -24,6 +24,8 @@ Two halves, both driven by the `saga_state` table, so nothing important lives on
 
 The worker claims rows with a **lease** (`FOR UPDATE SKIP LOCKED`, `next_attempt_at = now + lease`): several saga copies share the work, and if a copy dies mid-step the row becomes due again when its lease ends.
 
+**Admission slot (#117).** `booking-created` carries the user's waiting-room `queueToken` (from the admission token's `qt` claim, passed on by the gateway and booking). Once the booking is `CONFIRMED` or `RELEASED` (paid, failed, timed out, expired or cancelled), the same loop calls admission's `POST /admission/release {eventId, queueToken}`, so the next person in line is admitted now instead of when the slot times out. It works like the other steps: claimed with a lease (`admission_next_at`), retried with backoff while admission is down (`admission_attempts`), done once (`admission_released`). A booking older than `SAGA_ADMISSION_RELEASE_MAX_AGE_MS` is not retried any more: its slot has timed out by itself. Events without a token (older bookings) are skipped. The saga adds these columns at startup when the database lacks them, because deploys do not re-run `schema.sql`.
+
 ### Rules
 - **Seats are released only for payment reasons:** card failed (`PAYMENT_FAILED`) or payment didn't finish by its deadline (`PAYMENT_TIMEOUT`). A short outage of the saga, payment or inventory never costs the user their seats: steps are retried with backoff (and visible in metrics).
 - **No charge long after checkout:** if a charge could not be handed to payment within `SAGA_MAX_CHARGE_AGE_MS` (15 min) of the booking starting, the saga stops charging. Cancel-first, like the deadline: payment says it never got it (404) or cancelled → released as `PAYMENT_TIMEOUT` (the user gets the timeout message); it had succeeded → confirmed. While payment cannot be reached the seats stay held and no new charge is sent.
@@ -39,6 +41,8 @@ The worker claims rows with a **lease** (`FOR UPDATE SKIP LOCKED`, `next_attempt
 | What fails | What happens | Checked by |
 |---|---|---|
 | Payment service down when the user pays | Charge retried with backoff; hold stays `PAYMENT_PENDING`; confirmed once payment is back | test + live drill (payment killed for 8s) |
+| Admission down when a booking finishes | Slot release retried with backoff; the slot is freed once admission answers, or times out by itself (`ADMIT_LEASE_SECONDS`) | test |
+| Saga dies while freeing a slot | The lease ends and another pass (any copy) frees it; a second release is harmless (`released: false`) | test |
 | Payment down for longer than 15 min | Stops charging; cancel-first; released as `PAYMENT_TIMEOUT` once payment answers (or confirmed if a lost charge had succeeded); never charged late | test |
 | Payment back after an outage with a backlog | Charges go out at most 20/s per copy; confirms and releases first | test |
 | Inventory down when confirming / releasing | Retried until it answers; one `booking-confirmed` | test |
@@ -65,12 +69,14 @@ Live drill (real inventory, booking, payment, outbox-publisher, two saga copies,
 |---|---|---|
 | `PAYMENT_URL` | `http://payment:3007` | Payment service |
 | `INVENTORY_URL` | `http://inventory:3005` | Inventory service |
+| `ADMISSION_URL` | `http://admission:3002` | Admission service (slot release) |
 | `SAGA_PAYMENT_TIMEOUT_MS` | `60000` | Payment deadline, counted from when payment accepts the charge |
 | `SAGA_MAX_CHARGE_AGE_MS` | `900000` | Stop trying to hand a charge to payment this long after the booking started (then cancel-first and release) |
 | `SAGA_CHARGE_RATE_PER_SEC` | `20` | Charges per second per saga copy (token bucket); set to the payment provider's limit divided by the number of copies |
 | `SAGA_LEASE_MS` | `30000` | How long a claimed step is reserved for one saga copy |
 | `SAGA_RETRY_BASE_MS` / `SAGA_RETRY_CAP_MS` | `500` / `30000` | Backoff for failed steps (exponential, jittered, no limit on attempts) |
-| `SAGA_HTTP_TIMEOUT_MS` | `5000` | Timeout for each call to payment / inventory |
+| `SAGA_HTTP_TIMEOUT_MS` | `5000` | Timeout for each call to payment / inventory / admission |
+| `SAGA_ADMISSION_RELEASE_MAX_AGE_MS` | `900000` | Stop trying to free a booking's admission slot when the booking is this old (the slot, at most 10 min, has timed out by itself) |
 | `SAGA_POLL_MS` | `200` | Worker poll interval |
 | `KAFKA_BROKERS`, `DATABASE_URL`, `CONSUMER_MAX_RETRIES` | | see `@flashgate/common` |
 
@@ -79,7 +85,8 @@ Live drill (real inventory, booking, payment, outbox-publisher, two saga copies,
 | Metric | Type | Meaning |
 |---|---|---|
 | `saga_outcomes_total{result}` | counter | `confirmed`, `released_payment_failed`, `released_payment_timeout`, `released_expired`, `released_cancelled` (never paid), `anomaly` |
-| `saga_step_errors_total{step}` | counter | failed steps that will be retried (`charge`, `cancel`, `confirm`, `release`) |
+| `saga_step_errors_total{step}` | counter | failed steps that will be retried (`charge`, `cancel`, `confirm`, `release`, `admission_release`) |
+| `saga_admission_releases_total{result}` | counter | admission slots of finished bookings: `released`, `already_free` (had timed out), `gave_up` (too old), `rejected` (admission said 400) |
 | `saga_in_progress` | gauge | bookings whose payment is still being handled (from the table) |
 | `saga_charges_unsent` | gauge | charges payment hasn't accepted yet: grows while payment is down (alert) |
 | `saga_oldest_in_progress_seconds` | gauge | age of the oldest booking in progress: alert if it keeps growing |

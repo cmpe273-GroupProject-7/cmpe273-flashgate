@@ -37,8 +37,8 @@ The worker runs inside every inventory instance. Every `EXPIRY_INTERVAL_MS` it t
 writes the events, and keeps going while batches come back full. `SKIP LOCKED` lets several replicas share the work
 and skips a hold that a confirm, release or `/pay` is busy with; if it is still `HELD` afterwards, the next run gets
 it. `PAYMENT_PENDING` holds are never expired here: the saga releases them on `payment-failed` or its own timeout.
-Admission's lease (`POST /admission/release`) is not released yet; that needs the queue token, which inventory does
-not store, so it waits for integration (leases also expire on their own after `ADMIT_LEASE_SECONDS`).
+Admission's lease is released by the saga (`POST /admission/release`) once the booking is confirmed or released,
+using the queue token that `booking-created` carries (#117); inventory does not need it.
 
 ## API (internal: booking and saga call it; not routed through the gateway)
 The full contract is `contracts/openapi/inventory.yaml`; `infra/test/inventory-contract.test.js` fails if a route,
@@ -93,7 +93,7 @@ Without the worker's row lock the 200 holds "expire" 580 times. The worker is gl
 files one at a time (`--test-concurrency=1`).
 
 ## Open items
-- Release admission's lease (`POST /admission/release`) when a hold ends; needs the queue token (integration, with Thanzeel).
+- [x] Release admission's lease when a hold ends: done by the saga (#117).
 
 ## Status
 - [x] Skeleton running

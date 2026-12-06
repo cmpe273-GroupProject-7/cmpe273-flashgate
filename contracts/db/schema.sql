@@ -108,6 +108,16 @@ ALTER TABLE saga_state ADD COLUMN IF NOT EXISTS idempotency_key TEXT,
                        ADD COLUMN IF NOT EXISTS last_error      TEXT,
                        ADD COLUMN IF NOT EXISTS created_at      TIMESTAMPTZ NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS saga_state_due_idx ON saga_state (next_attempt_at) WHERE status IN ('PAYMENT_PENDING','CANCELLING');
+-- Admission slot (#117, added after v1, additive). queue_token comes from booking-created; once the booking is
+-- CONFIRMED or RELEASED the saga calls POST /admission/release so the next person in line is admitted at once.
+-- admission_next_at / admission_attempts = when to try again if admission is down. The saga runs these same
+-- statements at startup when the columns are missing (ADMISSION_COLUMNS_SQL in services/saga/src/saga.js).
+ALTER TABLE saga_state ADD COLUMN IF NOT EXISTS queue_token        TEXT,
+                       ADD COLUMN IF NOT EXISTS admission_released BOOLEAN NOT NULL DEFAULT false,
+                       ADD COLUMN IF NOT EXISTS admission_next_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+                       ADD COLUMN IF NOT EXISTS admission_attempts INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS saga_state_admission_due_idx ON saga_state (admission_next_at)
+  WHERE queue_token IS NOT NULL AND NOT admission_released AND status IN ('CONFIRMED','RELEASED');
 
 -- Mock payments, one per hold (owner: Sukruti). idempotency_key makes redelivered requests safe;
 -- deadline + conditional status updates let a timeout cancel and a late success never both win.

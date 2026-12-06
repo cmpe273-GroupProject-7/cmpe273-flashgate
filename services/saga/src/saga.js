@@ -28,6 +28,11 @@ import { withTransaction } from '@flashgate/common';
  *   outcome CONFIRM / RELEASE            -> worker tells inventory
  *   CONFIRMED (+ booking-confirmed in the outbox) / RELEASED   final
  *   HELD -> RELEASED (inventory-released EXPIRED / CANCELLED)  the user never paid; inventory released the hold
+ *
+ * Admission slot (#117): booking-created carries the user's waiting-room queue token. Once the row is CONFIRMED or
+ * RELEASED, releaseSlots() calls admission's POST /admission/release so the next person in line gets the slot now,
+ * not when the slot times out. Same pattern as the worker: claimed with a lease, retried with backoff, state in
+ * saga_state (admission_released, admission_next_at, admission_attempts), so a crash or restart never loses it.
  */
 
 export const TOPICS = ['booking-created', 'payment-requested', 'payment-succeeded', 'payment-failed', 'inventory-released'];
@@ -62,6 +67,9 @@ export function readConfig(e = process.env) {
     retryBaseMs: num('SAGA_RETRY_BASE_MS', 500),
     retryCapMs: num('SAGA_RETRY_CAP_MS', 30000),
     httpTimeoutMs: num('SAGA_HTTP_TIMEOUT_MS', 5000),
+    // Stop trying to free a booking's admission slot once the booking is this old: the slot (ADMIT_LEASE_SECONDS,
+    // at most 10 min, started before the booking) has timed out by itself by then, so there is nothing left to free.
+    admissionReleaseMaxAgeMs: num('SAGA_ADMISSION_RELEASE_MAX_AGE_MS', 15 * 60 * 1000),
   };
 }
 
@@ -82,16 +90,26 @@ export function backoffMs(attempt, { retryBaseMs = 500, retryCapMs = 30000, rand
 export const releaseReasonFor = (failureReason) =>
   (failureReason === 'deadline_exceeded' || failureReason === 'cancelled' ? 'PAYMENT_TIMEOUT' : 'PAYMENT_FAILED');
 
+/** The queue token from booking-created, if it looks like one (admission accepts 1-256 characters). */
+const queueTokenOf = (p) => (typeof p.queueToken === 'string' && p.queueToken.length > 0 && p.queueToken.length <= 256
+  ? p.queueToken : null);
+
 export async function handleEvent(tx, event, log = () => {}) {
   const p = event.payload ?? {};
   switch (event.type) {
     case 'booking-created': {
+      // The row may exist already (payment-requested or inventory-released came first; topics are not ordered):
+      // then fill in only what is missing (seats, queue token). Its status is never changed here. If the booking
+      // already finished, saving the token is enough: releaseSlots() picks finished rows with a token.
       await tx.query(
-        `INSERT INTO saga_state (hold_id, event_id, user_id, ticket_ids, amount_cents, status)
-         VALUES ($1, $2, $3, $4, $5, 'HELD')
-         ON CONFLICT (hold_id) DO UPDATE SET ticket_ids = EXCLUDED.ticket_ids, updated_at = now()
-           WHERE saga_state.ticket_ids = '{}'`,
-        [p.holdId, p.eventId, p.userId, p.ticketIds ?? [], p.amountCents ?? 0],
+        `INSERT INTO saga_state (hold_id, event_id, user_id, ticket_ids, amount_cents, status, queue_token)
+         VALUES ($1, $2, $3, $4, $5, 'HELD', $6)
+         ON CONFLICT (hold_id) DO UPDATE SET
+           ticket_ids  = CASE WHEN saga_state.ticket_ids = '{}' THEN EXCLUDED.ticket_ids ELSE saga_state.ticket_ids END,
+           queue_token = COALESCE(saga_state.queue_token, EXCLUDED.queue_token),
+           updated_at  = CASE WHEN saga_state.ticket_ids = '{}' THEN now() ELSE saga_state.updated_at END
+         WHERE saga_state.ticket_ids = '{}' OR (saga_state.queue_token IS NULL AND EXCLUDED.queue_token IS NOT NULL)`,
+        [p.holdId, p.eventId, p.userId, p.ticketIds ?? [], p.amountCents ?? 0, queueTokenOf(p)],
       );
       return 'recorded';
     }
@@ -426,6 +444,103 @@ async function finish(pool, holdId, status, error, outcome) {
     [holdId, status, error, ACTIVE, outcome ?? null],
   );
   return rowCount > 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 3. Admission slot: give it back when the booking is finished (#117).
+// ---------------------------------------------------------------------------------------------------------------
+
+export const ADMISSION_RESULTS = Object.freeze({
+  RELEASED: 'released', // admission freed the slot
+  ALREADY_FREE: 'already_free', // the slot had timed out or was released already
+  GAVE_UP: 'gave_up', // too old: the slot has timed out by itself (admissionReleaseMaxAgeMs)
+  REJECTED: 'rejected', // admission answered 4xx: retrying cannot help
+});
+
+// Finished bookings (CONFIRMED / RELEASED) with a queue token whose slot is not released yet. Lease and SKIP LOCKED
+// as in CLAIM: several saga copies share the work, and a copy that dies mid-call leaves the row due again.
+const CLAIM_SLOTS = `
+  UPDATE saga_state s SET admission_next_at = now() + make_interval(secs => $1::float8 / 1000)
+  FROM (SELECT hold_id FROM saga_state
+        WHERE status IN ('CONFIRMED','RELEASED') AND queue_token IS NOT NULL AND NOT admission_released
+          AND admission_next_at <= now()
+        ORDER BY admission_next_at
+        LIMIT $2 FOR UPDATE SKIP LOCKED) due
+  WHERE s.hold_id = due.hold_id
+  RETURNING s.hold_id, s.event_id, s.queue_token, s.admission_attempts, s.created_at, now() AS db_now`;
+
+/**
+ * One pass: free the admission slot of finished bookings. deps: { pool, admission (httpClient), config, log,
+ * onAdmissionResult(result), onStepError(step) }. Returns [{ holdId, step: 'admission_release', result }].
+ * Admission down or 5xx -> retried with backoff until the booking is admissionReleaseMaxAgeMs old.
+ */
+export async function releaseSlots({ pool, admission, config = readConfig({}), batchSize = 20, log = () => {}, onAdmissionResult = () => {}, onStepError = () => {} }) {
+  const { rows } = await pool.query(CLAIM_SLOTS, [config.leaseMs, batchSize]);
+  return Promise.all(rows.map(async (row) => {
+    const step = 'admission_release';
+    try {
+      let result;
+      const age = new Date(row.db_now).getTime() - new Date(row.created_at).getTime();
+      if (age > config.admissionReleaseMaxAgeMs) {
+        result = ADMISSION_RESULTS.GAVE_UP;
+      } else {
+        const res = await admission('POST', '/admission/release', { eventId: row.event_id, queueToken: row.queue_token });
+        if (res.status === 200) {
+          result = res.body.released ? ADMISSION_RESULTS.RELEASED : ADMISSION_RESULTS.ALREADY_FREE;
+        } else {
+          log('error', 'admission refused to release the slot', { holdId: row.hold_id, status: res.status, error: res.body.error });
+          result = ADMISSION_RESULTS.REJECTED;
+        }
+      }
+      await pool.query(
+        'UPDATE saga_state SET admission_released = true, admission_next_at = now() WHERE hold_id = $1',
+        [row.hold_id],
+      );
+      onAdmissionResult(result);
+      return { holdId: row.hold_id, step, result };
+    } catch (err) {
+      onStepError(step);
+      log(err instanceof TransientError ? 'warn' : 'error', 'freeing the admission slot failed, will retry', { holdId: row.hold_id, error: err.message });
+      const attempts = row.admission_attempts + 1;
+      await pool.query(
+        `UPDATE saga_state SET admission_attempts = $2,
+                admission_next_at = now() + make_interval(secs => $3::float8 / 1000)
+         WHERE hold_id = $1`,
+        [row.hold_id, attempts, backoffMs(attempts, config)],
+      ).catch(() => {}); // if even this fails, the lease makes the row due again
+      return { holdId: row.hold_id, step, result: 'retry' };
+    }
+  }));
+}
+
+/**
+ * The columns releaseSlots() needs (same statements as contracts/db/schema.sql). The AWS database was created
+ * before them and deploys do not re-run schema.sql, so the saga adds them at startup if they are missing.
+ */
+export const ADMISSION_COLUMNS = ['queue_token', 'admission_released', 'admission_next_at', 'admission_attempts'];
+export const ADMISSION_COLUMNS_SQL = `
+ALTER TABLE saga_state ADD COLUMN IF NOT EXISTS queue_token        TEXT,
+                       ADD COLUMN IF NOT EXISTS admission_released BOOLEAN NOT NULL DEFAULT false,
+                       ADD COLUMN IF NOT EXISTS admission_next_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+                       ADD COLUMN IF NOT EXISTS admission_attempts INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS saga_state_admission_due_idx ON saga_state (admission_next_at)
+  WHERE queue_token IS NOT NULL AND NOT admission_released AND status IN ('CONFIRMED','RELEASED');`;
+const ADMISSION_COLUMNS_LOCK = 273006;
+
+/** Add the admission columns if this database lacks them. Returns true if it changed the table. */
+export async function ensureAdmissionColumns(pool) {
+  const have = async (q) => (await q.query(
+    `SELECT count(*)::int AS n FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = 'saga_state' AND column_name = ANY($1)`,
+    [ADMISSION_COLUMNS],
+  )).rows[0].n === ADMISSION_COLUMNS.length;
+  if (await have(pool)) return false; // the usual case: no ALTER, no lock
+  return withTransaction(pool, async (tx) => {
+    await tx.query('SELECT pg_advisory_xact_lock($1)', [ADMISSION_COLUMNS_LOCK]); // saga copies starting together
+    if (await have(tx)) return false;
+    await tx.query(ADMISSION_COLUMNS_SQL);
+    return true;
+  });
 }
 
 /**
