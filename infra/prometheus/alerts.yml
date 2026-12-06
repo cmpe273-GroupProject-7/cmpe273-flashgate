@@ -145,3 +145,48 @@ groups:
         annotations:
           summary: "The saga recorded an anomaly (a result it cannot reconcile)"
           description: "Possible correctness problem, e.g. a payment succeeded for a hold that is gone. Check the oversell panel in the sale dashboard."
+
+      # #118: failures that had a counter but no alert, and oversell. Runbook: docs/runbooks/workers-and-oversell.md.
+      - alert: OversellDetected
+        expr: max by (event) (oversold_seats) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} seat(s) oversold for {{ $labels.event }}"
+          description: "A buyer paid for a seat that is not sold to them, or more seats are sold than the event has (the sale dashboard's oversell view). This must never happen."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#overselldetected"
+
+      - alert: OversellCheckNotRunning
+        expr: max(oversell_check_ok) == 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "The oversell check cannot read Postgres, so oversell would go unnoticed"
+          description: "The saga cannot read grafana.oversell (view missing or query failing); OversellDetected cannot fire until it can."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#oversellchecknotrunning"
+
+      - alert: PaymentWorkerFailing
+        expr: sum(rate(payment_worker_errors_total[2m])) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "The payment worker keeps failing ({{ $value | humanize }} failed batches/s)"
+          description: "Accepted charges are not being processed, so users wait at checkout until the saga's payment deadline releases their seats."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#paymentworkerfailing"
+
+      - alert: SagaStepsFailing
+        expr: sum by (step) (rate(saga_step_errors_total[2m])) > 0
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: "Saga {{ $labels.step }} steps keep failing ({{ $value | humanize }}/s)"
+          description: "Bookings are not moving through this step (charge, cancel, confirm, release or give-up); the saga retries with backoff."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#sagastepsfailing"
+
+      - alert: OutboxPublishFailing
+        expr: sum(rate(outbox_publish_errors_total[2m])) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "The outbox publisher keeps failing to send events to Kafka ({{ $value | humanize }} failed batches/s)"
+          description: "Events wait in the outbox, so payments, confirmations and seat counts are delayed. OutboxLagging pages if it lasts."
+          runbook_url: "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/blob/main/docs/runbooks/workers-and-oversell.md#outboxpublishfailing"
