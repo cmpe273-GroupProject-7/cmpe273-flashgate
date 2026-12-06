@@ -1,16 +1,20 @@
 import { createApp, log, sessionFromRequest, DEFAULT_SESSION_SECRET } from '@flashgate/common';
-import { WaitingRoomQueue, BadInput } from './queue.js';
+import { WaitingRoomQueue, BadInput, isValidId } from './queue.js';
 
 const SERVICE = 'ingress';
 
 /**
  * Build the ingress HTTP app. Separate from index.js so tests can inject a Redis client.
  * `sessionSecret` and `authRequired` follow contracts/session.md (#77): a signed-in user joins as themselves.
+ * `eventCheck`: only real events can be joined (#117). The list of events comes from `events:list` in Redis
+ * (written by the projector from Postgres), cached for `eventListCacheMs` so a crowd of joins costs no extra Redis
+ * calls. If the list is missing (projector not started), joins are allowed: a read-model outage must not stop a sale.
  * @param {{ redis: import('ioredis').Redis, streamIntervalMs?: number, defaultAdmitRate?: number,
- *           sessionSecret?: string, authRequired?: boolean }} deps
+ *           sessionSecret?: string, authRequired?: boolean, eventCheck?: boolean, eventListCacheMs?: number }} deps
  */
 export function buildApp({
   redis, streamIntervalMs = 1000, defaultAdmitRate = 10, sessionSecret = DEFAULT_SESSION_SECRET, authRequired = false,
+  eventCheck = false, eventListCacheMs = 5000, eventListKey = 'events:list', now = () => Date.now(),
 }) {
   const { app, registry, client } = createApp(SERVICE);
   const queue = new WaitingRoomQueue(redis, { defaultAdmitRate });
@@ -33,6 +37,24 @@ export function buildApp({
     },
   });
 
+  // Known event ids, refreshed at most every eventListCacheMs. null = no list available (allow, see above).
+  let known = { at: -Infinity, ids: null };
+  let warnedAt = -Infinity;
+  async function knownEvents() {
+    if (now() - known.at < eventListCacheMs) return known.ids;
+    let ids = null;
+    try {
+      const raw = await redis.get(eventListKey);
+      if (raw) ids = new Set((JSON.parse(raw).events ?? []).map((e) => e.id));
+    } catch { ids = null; }
+    known = { at: now(), ids };
+    if (!ids && now() - warnedAt > 60000) {
+      warnedAt = now();
+      log(SERVICE, 'warn', 'events:list missing, joins are not checked against known events');
+    }
+    return ids;
+  }
+
   const handle = (fn) => async (req, res) => {
     try {
       await fn(req, res);
@@ -53,6 +75,13 @@ export function buildApp({
     }
     const { eventId } = req.body ?? {};
     const userId = session ? session.sub : req.body?.userId;
+    if (eventCheck && isValidId(eventId)) {
+      const ids = await knownEvents();
+      if (ids && !ids.has(eventId)) {
+        joins.inc({ outcome: 'unknown_event' });
+        return res.status(404).json({ error: 'unknown_event', message: `no event ${eventId}` });
+      }
+    }
     const result = await queue.join(eventId, userId);
     seenEvents.add(eventId);
     joins.inc({ outcome: result.alreadyJoined ? 'duplicate' : 'created' });

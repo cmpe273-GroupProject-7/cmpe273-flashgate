@@ -37,8 +37,10 @@ it stayed at 0 until the 30s `rate()` window drained (~25 s), then climbed 0.22 
 users and spends one token per user actually admitted. So an idle hour is at most one burst, not a stampede.
 
 **Bounded in-flight.** Every admitted user holds a lease in `{evt:E}:leases` (sorted set, queue token -> lease expiry
-in ms) until checkout finishes or `ADMIT_LEASE_SECONDS` (600) pass. No more than `ADMIT_MAX_INFLIGHT` (200; 0 = no cap)
-users hold a lease at once. The count is mirrored to `{evt:E}:inflight` and the `admission_inflight` gauge.
+in ms) until checkout finishes or `ADMIT_LEASE_SECONDS` pass (default: the admission token's lifetime,
+`ADMISSION_TOKEN_TTL_SECONDS`, 300 s; after that the user can no longer reserve, so a longer lease only keeps others out). No more than `ADMIT_MAX_INFLIGHT` (200; 0 = no cap)
+users hold a lease at once. An event with nobody waiting and no lease held is dropped from the admission loop (it
+comes back at the next discovery when someone joins), so finished, sold-out or junk events cost nothing per tick. The count is mirrored to `{evt:E}:inflight` and the `admission_inflight` gauge.
 `POST /admission/release {eventId, queueToken}` ends a lease early (take both from the token's `eid` and `qt`
 claims once a booking is confirmed or its hold released). It is internal: the edge proxy does not route it.
 
@@ -56,7 +58,7 @@ Metrics (`contracts/metrics.md`): `admission_rate{event}`, `admission_admitted_t
 `GET /admission/status` returns the current and base rate, burst, in-flight cap and known events.
 
 Env: `PORT`, `REDIS_URL`, `ADMISSION_SECRET` (required), `ADMISSION_TOKEN_TTL_SECONDS` (300), `ADMIT_RATE` (10 users/s, the
-ceiling), `ADMIT_MIN_RATE` (1), `ADMIT_BURST` (= `ADMIT_RATE`), `ADMIT_MAX_INFLIGHT` (200), `ADMIT_LEASE_SECONDS` (600),
+ceiling), `ADMIT_MIN_RATE` (1), `ADMIT_BURST` (= `ADMIT_RATE`), `ADMIT_MAX_INFLIGHT` (200), `ADMIT_LEASE_SECONDS` (= `ADMISSION_TOKEN_TTL_SECONDS`),
 `ADMIT_FEEDBACK_FACTOR` (1), `ADMIT_MAX_BATCH` (500), `ADMIT_TICK_MS` (200), `ADMISSION_EVENTS`, `PROMETHEUS_URL` (unset =
 static factor), `BACKPRESSURE_POLL_SECONDS` (5), `BACKPRESSURE_RECOVERY_STEP` (0.2) and the thresholds above.
 

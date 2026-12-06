@@ -140,6 +140,11 @@ export class Admitter {
     await this.redis.set(keys.admitRate(eventId), String(rate));
   }
 
+  /** Users still waiting in line for this event. */
+  async depth(eventId) {
+    return this.redis.zcard(keys.queue(eventId));
+  }
+
   async inflight(eventId) {
     return Number(await this.redis.get(keys.inflight(eventId))) || 0;
   }

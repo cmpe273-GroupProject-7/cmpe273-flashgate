@@ -85,6 +85,14 @@ export class AdmissionController {
       this.metrics?.rate.set({ event: eventId }, rate);
       if (admitted) this.metrics?.admitted.inc({ event: eventId }, admitted);
       total += admitted;
+      // Stop visiting an event once nobody waits and nobody holds a slot (a sold-out, finished or junk event):
+      // otherwise every event ever joined costs Redis calls on every tick (#117). A new join brings it back at the
+      // next discovery. Events named in ADMISSION_EVENTS are always kept.
+      if (this.fixedEvents.length === 0 && admitted === 0
+        && (await this.admitter.depth(eventId)) === 0 && (await this.admitter.inflight(eventId)) === 0) {
+        this.events.delete(eventId);
+        this.tokens.delete(eventId);
+      }
     }
     return total;
   }
