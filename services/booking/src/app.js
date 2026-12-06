@@ -40,7 +40,9 @@ export function buildApp({ pool, redis, inventoryUrl, holdTtlSeconds, inventoryT
 
   app.post('/bookings/reserve', handle('reserve', (req) => {
     const { eventId, userId, quantity } = req.body ?? {};
-    return bookings.reserve({ eventId, userId, quantity, idempotencyKey: req.get('Idempotency-Key') });
+    return bookings.reserve({
+      eventId, userId, quantity, idempotencyKey: req.get('Idempotency-Key'), queueToken: req.get('X-Admission-Queue-Token'),
+    });
   }));
 
   app.post('/bookings/:holdId/pay', handle('pay', (req) => bookings.pay(req.params.holdId, {

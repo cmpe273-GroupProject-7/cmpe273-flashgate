@@ -1,14 +1,14 @@
 import { createApp, log } from '@flashgate/common';
-import { runDue, httpClient, readConfig, createChargeLimiter } from './saga.js';
+import { runDue, releaseSlots, httpClient, readConfig, createChargeLimiter } from './saga.js';
 
 const SERVICE = 'saga';
 
 /**
  * HTTP app (healthz + metrics) and the saga worker loop. The Kafka consumer is started in index.js with the
  * shared idempotent-consumer helper (S2) and `handleEvent`. Separate from index.js so tests can inject a pool and
- * fake payment / inventory URLs.
+ * fake payment / inventory / admission URLs.
  */
-export function buildApp({ pool, paymentUrl, inventoryUrl, config = readConfig({}), pollIntervalMs = 200, errorBackoffMs = 1000, batchSize = 20 }) {
+export function buildApp({ pool, paymentUrl, inventoryUrl, admissionUrl = 'http://admission:3002', config = readConfig({}), pollIntervalMs = 200, errorBackoffMs = 1000, batchSize = 20 }) {
   const { app, registry, client } = createApp(SERVICE);
 
   const outcomes = new client.Counter({
@@ -19,8 +19,14 @@ export function buildApp({ pool, paymentUrl, inventoryUrl, config = readConfig({
   });
   const stepErrors = new client.Counter({
     name: 'saga_step_errors_total',
-    help: 'Saga steps that failed and will be retried (charge, cancel, confirm, release)',
+    help: 'Saga steps that failed and will be retried (charge, cancel, confirm, release, admission_release)',
     labelNames: ['step'],
+    registers: [registry],
+  });
+  const admissionReleases = new client.Counter({
+    name: 'saga_admission_releases_total',
+    help: 'Admission slots of finished bookings handled by the saga: released, already_free, gave_up, rejected',
+    labelNames: ['result'],
     registers: [registry],
   });
   // Read from the table on every scrape, so they are right after a restart.
@@ -60,6 +66,8 @@ export function buildApp({ pool, paymentUrl, inventoryUrl, config = readConfig({
     batchSize,
     payment: httpClient(paymentUrl, { timeoutMs: config.httpTimeoutMs }),
     inventory: httpClient(inventoryUrl, { timeoutMs: config.httpTimeoutMs }),
+    admission: httpClient(admissionUrl, { timeoutMs: config.httpTimeoutMs }),
+    onAdmissionResult: (result) => admissionReleases.inc({ result }),
     log: (level, msg, extra) => log(SERVICE, level, msg, extra),
     onResult: (result) => outcomes.inc({ result }),
     onStepError: (step) => stepErrors.inc({ step }),
@@ -74,8 +82,9 @@ export function buildApp({ pool, paymentUrl, inventoryUrl, config = readConfig({
     let delay = pollIntervalMs;
     try {
       const done = await runDue(deps);
-      for (const d of done) if (d.result !== 'retry') log(SERVICE, 'info', `saga ${d.step}`, d);
-      if (done.length === batchSize) delay = 0;
+      const freed = await releaseSlots(deps);
+      for (const d of [...done, ...freed]) if (d.result !== 'retry') log(SERVICE, 'info', `saga ${d.step}`, d);
+      if (done.length === batchSize || freed.length === batchSize) delay = 0;
     } catch (err) {
       log(SERVICE, 'error', 'saga worker pass failed, will retry', { message: err.message });
       delay = errorBackoffMs;
@@ -97,5 +106,5 @@ export function buildApp({ pool, paymentUrl, inventoryUrl, config = readConfig({
     },
   };
 
-  return { app, loop, registry, deps, outcomes };
+  return { app, loop, registry, deps, outcomes, admissionReleases };
 }

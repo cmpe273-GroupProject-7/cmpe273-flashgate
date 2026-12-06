@@ -47,6 +47,23 @@ test('reserve holds the seats and writes one booking-created outbox row with the
   } finally { await cleanup(deps, ev); }
 });
 
+test('the queue token from the gateway rides along in booking-created; a malformed one is left out (#117)', async (t) => {
+  if (skipIfDown(t)) return;
+  const ev = await seedEvent(deps.pool, { tickets: 10 });
+  try {
+    const reserveWith = (user, key, queueToken) => call(stack.booking.base, 'POST', '/bookings/reserve', {
+      body: { eventId: ev.eventId, userId: ev.user(user), quantity: 1 }, key, headers: { 'X-Admission-Queue-Token': queueToken },
+    });
+    const ok = await reserveWith('alice', 'key-qt-1', 'ZXZ0.abc_DEF-123');
+    assert.equal(ok.status, 201);
+    assert.equal((await outboxFor(deps.pool, ok.body.holdId))[0].payload.queueToken, 'ZXZ0.abc_DEF-123');
+
+    const bad = await reserveWith('bob', 'key-qt-2', 'not a token!');
+    assert.equal(bad.status, 201, 'a bad token never fails the reservation');
+    assert.equal('queueToken' in (await outboxFor(deps.pool, bad.body.holdId))[0].payload, false);
+  } finally { await cleanup(deps, ev); }
+});
+
 test('a retry with the same key replays the reservation: same hold, no extra seats, no second event', async (t) => {
   if (skipIfDown(t)) return;
   const ev = await seedEvent(deps.pool);

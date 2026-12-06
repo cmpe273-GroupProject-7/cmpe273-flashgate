@@ -59,6 +59,13 @@ test('valid token: reserve is forwarded to booking with the idempotency key and 
   assert.equal(call.headers.authorization, undefined, 'the admission token stops at the gateway');
 });
 
+test('the queue token (qt claim) is forwarded so booking-created can carry it (#117)', async (t) => {
+  if (skipIfNoRedis(t)) return;
+  const res = await reserve(gateway.base, { token: mint({ queueToken: 'ZXZ0.abc_DEF-123' }) });
+  assert.equal(res.status, 201);
+  assert.equal(booking.calls.at(-1).headers['x-admission-queue-token'], 'ZXZ0.abc_DEF-123');
+});
+
 test('401 for missing, malformed, forged and expired tokens; booking is never called', async (t) => {
   if (skipIfNoRedis(t)) return;
   const before = booking.calls.length;

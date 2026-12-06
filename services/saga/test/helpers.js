@@ -47,10 +47,12 @@ export const deliver = (pool, type, payload) =>
   withTransaction(pool, (tx) => handleEvent(tx, { eventId: randomUUID(), type, version: 1, occurredAt: new Date().toISOString(), aggregateId: payload.holdId, payload }));
 
 /** booking-created + payment-requested for a new hold; returns the hold's details. */
-export async function startBooking(pool, { paymentMethod = 'tok_visa', idempotencyKey = 'client-key-1' } = {}) {
+export async function startBooking(pool, { paymentMethod = 'tok_visa', idempotencyKey = 'client-key-1', queueToken } = {}) {
   const holdId = randomUUID();
   const hold = { holdId, eventId: 'evt-demo-1', userId: 'maya', ticketIds: ['101', '102'], amountCents: 10000 };
-  await deliver(pool, 'booking-created', { ...hold, expiresAt: new Date(Date.now() + 300000).toISOString() });
+  await deliver(pool, 'booking-created', {
+    ...hold, expiresAt: new Date(Date.now() + 300000).toISOString(), ...(queueToken ? { queueToken } : {}),
+  });
   await deliver(pool, 'payment-requested', { holdId, eventId: hold.eventId, userId: hold.userId, amountCents: hold.amountCents, paymentMethod, idempotencyKey });
   return hold;
 }
@@ -149,6 +151,29 @@ export async function fakeInventory() {
     h.status = 'RELEASED';
     h.reason ??= req.body.reason;
     res.json({ holdId: h.holdId, eventId: h.eventId, status: 'RELEASED', reason: req.body.reason, ticketIds: first ? h.ticketIds : [] });
+  });
+  const srv = await listen(app);
+  return Object.assign(fake, srv, { client: httpClient(srv.url, { timeoutMs: 2000 }) });
+}
+
+/**
+ * Fake admission with POST /admission/release (same validation and answers as services/admission):
+ *   fake.down = true  -> HTTP 503
+ *   fake.leases       -> Set of "eventId|queueToken" holding a slot; release answers released: true once
+ */
+export async function fakeAdmission() {
+  const fake = { down: false, leases: new Set(), calls: [] };
+  const app = express();
+  app.use(express.json());
+  app.post('/admission/release', (req, res) => {
+    fake.calls.push(req.body);
+    if (fake.down) return res.status(503).json({ error: 'unavailable' });
+    const { eventId, queueToken } = req.body ?? {};
+    if (typeof eventId !== 'string' || typeof queueToken !== 'string' || queueToken.length === 0 || queueToken.length > 256) {
+      return res.status(400).json({ error: 'bad_request', message: 'eventId and queueToken are required' });
+    }
+    const released = fake.leases.delete(`${eventId}|${queueToken}`);
+    res.json({ released, inflight: fake.leases.size });
   });
   const srv = await listen(app);
   return Object.assign(fake, srv, { client: httpClient(srv.url, { timeoutMs: 2000 }) });
