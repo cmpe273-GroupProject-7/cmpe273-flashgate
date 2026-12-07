@@ -92,6 +92,9 @@ paths:
         '422':
           description: priceCents above face value (above_face_value), or fromUserId equals toUserId (same_owner)
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500':
+          description: Unexpected failure (internal_error)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   /inventory/holds/{holdId}:
     get:
       operationId: getHold

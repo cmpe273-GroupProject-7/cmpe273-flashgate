@@ -64,6 +64,11 @@ join, get admitted, reserve, and another signed-in user can neither use the toke
 Tickets (#145): `GET /bookings/{holdId}/tickets` always needs a session, even without `AUTH_REQUIRED`
 (`401 sign_in_required`), and goes to booking with the session's `X-User-Id`, `Cache-Control: no-store`.
 `POST /bookings/check-in` needs no session: the door scanner's `X-Door-Key` is passed to booking, which checks it.
+`GET /bookings/tickets` (my tickets, bought or received; booking's `GET /tickets`) and
+`POST /bookings/tickets/{ticketId}/transfer` `{ toEmail, priceCents? }` always need a session. For a transfer the
+gateway checks the email, turns it into that person's user id (`userIdForEmail`, the id they get when they sign in
+with it), refuses your own (`422 same_owner`), and sends booking only `{ toUserId, priceCents }`: the address goes no
+further. Both routes are registered before `GET /bookings/{holdId}`, which would otherwise take `tickets` for a hold id.
 
 ## Metrics
 `gateway_admission_checks_total{outcome}`: `admitted`, `retry`, `invalid_token`, `token_expired`, `bad_request`,
