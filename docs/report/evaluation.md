@@ -158,9 +158,9 @@ These results should be read with the following limits in mind.
   measure both.
 - **Test-only lease release.** In the first 200-VU run, users who had finished buying still held their admission
   leases until they timed out (600 s). Once 200 leases were taken, admission stopped and 101 users timed out. For
-  the later runs, the k6 script calls `POST /admission/release` after each confirmation. This is a test helper:
-  in production the saga should release the lease when a hold ends, which is future work (Section IV-B). Without
-  it, sustained throughput is capped at about 200 users per lease lifetime.
+  the later runs, the k6 script calls `POST /admission/release` after each confirmation. This was a test helper.
+  The saga now releases the lease when a booking is confirmed or released (Section V-A), but these runs predate that
+  change.
 - **Local services, direct calls.** The services ran as single local processes, not on the AWS deployment, and the
   test reached ingress and the gateway directly rather than through the NGINX proxy and its three ingress replicas.
   The proxy and replicas were tested separately in D1.

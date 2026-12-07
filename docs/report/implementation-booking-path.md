@@ -131,9 +131,9 @@ holds "succeeded"; without the worker's lock, 200 holds were expired 580 times; 
   `booking-created` was never sent. The saga tolerates this; the read model would add those seats back without ever having removed them.
 - **A shared database.** Booking and inventory share one PostgreSQL database, and Pay updates `holds` directly. That
   keeps Pay to one transaction, at the cost of coupling the two schemas.
-- **Leases outlive checkouts.** A user whose hold is confirmed, released or expired keeps an admission lease until it
-  times out (600 s). D4 and the load test both showed it (Section IV-B). Releasing the lease when a hold ends is
-  future work.
+- **Leases outlived checkouts.** A user whose hold was confirmed, released or expired kept an admission lease until it
+  timed out (then 600 s). D4 and the load test both showed it (Section IV-B). The saga now releases the lease when a
+  booking ends (Section V-A).
 
 ### 8) Drill D4: abandon a checkout
 

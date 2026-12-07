@@ -34,8 +34,6 @@ payments and one seat per user. The design has further limits:
 
 - **One Redis slot per sale.** Strict order comes from one sequencer per event, so one sale's waiting room is bounded
   by a single Redis node (Section III-K). Separate sales spread across nodes.
-- **Leases outlive checkouts.** A user whose hold ends keeps an admission lease until it times out (600 s), which caps
-  sustained throughput at about 200 users per lease lifetime. The load test releases leases itself.
 - **One host.** The AWS deployment runs every container on one EC2 instance. The services are stateless or backed by
   replicated stores, but we did not test them on separate hosts.
 - **A shared database.** Booking and inventory share one PostgreSQL database, which keeps Pay to one transaction but
@@ -45,8 +43,6 @@ payments and one seat per user. The design has further limits:
 
 ### C. Future work
 
-- Release the admission lease from the saga when a hold is confirmed or released, which removes the throughput cap
-  above without a test helper.
 - Measure the booking path's maximum throughput by raising the admission rate step by step until database latency
   climbs. The same run would exercise adaptive backpressure under load, which our fixed-rate tests did not.
 - Run the 20,000-user target from a separate load-generator machine against the AWS deployment, through the proxy and
