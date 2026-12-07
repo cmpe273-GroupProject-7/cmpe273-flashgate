@@ -1137,6 +1137,39 @@ button:active:not(:disabled) {
   color: var(--danger-text);
 }
 
+.tier-seats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.tier-seats li {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.tier-seats strong {
+  color: var(--text);
+}
+
+.tier-seats li.is-sold-out {
+  background: var(--surface-muted);
+}
+
+.tier-seats li.is-sold-out strong {
+  color: var(--danger-text);
+}
+
 .admitted {
   padding-top: var(--space-5);
 }
