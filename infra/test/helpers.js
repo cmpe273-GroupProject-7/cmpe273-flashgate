@@ -41,7 +41,7 @@ export function appServices(c = compose()) {
  * registered in services/<name>/src.
  */
 export async function knownMetrics() {
-  const names = new Set(['up', 'scrape_duration_seconds', 'scrape_samples_scraped']);
+  const names = new Set(['up', 'ALERTS', 'scrape_duration_seconds', 'scrape_samples_scraped']);
   const { registry } = createApp('infra-test');
   createDbMetrics(registry);
   for (const m of await registry.getMetricsAsJSON()) names.add(m.name);
