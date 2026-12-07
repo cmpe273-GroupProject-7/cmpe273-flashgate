@@ -1,7 +1,7 @@
 {
   "uid": "flashgate-overview",
   "title": "FlashGate overview",
-  "description": "Waiting room (queue depth, admission rate, in-flight) and service health. Provisioned from infra/grafana/dashboards; the T8 sale dashboard (backpressure, oversell, saga outcomes) is linked at the top.",
+  "description": "Waiting room (queue depth, admission rate, in-flight) and service health. Provisioned from infra/grafana/dashboards; the T8 sale dashboard (backpressure, oversell, saga outcomes) is linked at the top. The Alerts row on top shows every pending or firing alert rule, so a crash is visible here without opening Prometheus.",
   "tags": [
     "flashgate"
   ],
@@ -60,9 +60,316 @@
     ]
   },
   "annotations": {
-    "list": []
+    "list": [
+      {
+        "name": "Firing alerts",
+        "enable": true,
+        "iconColor": "red",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "expr": "ALERTS{alertstate=\"firing\"}",
+        "step": "15s",
+        "titleFormat": "{{alertname}}",
+        "textFormat": "{{job}} {{instance}}",
+        "useValueForTime": false
+      }
+    ]
   },
   "panels": [
+    {
+      "id": 28,
+      "type": "row",
+      "title": "Alerts (infra/prometheus/alerts.yml)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 29,
+      "type": "stat",
+      "title": "Firing alerts",
+      "description": "Alert rules firing right now (past their for: wait). Each one is also sent to Alertmanager, and to PagerDuty when the routing key is set on the host.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(ALERTS{alertstate=\"firing\"}) or vector(0)",
+          "legendFormat": "Firing alerts",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "type": "stat",
+      "title": "Services down",
+      "description": "Scrape targets Prometheus cannot reach (up == 0). Turns red within one scrape (5 s) of a crash; ServiceDown fires 1 minute later.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(up{job!=\"prometheus\"} == 0) or vector(0)",
+          "legendFormat": "Services down",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "type": "table",
+      "title": "Active alerts",
+      "description": "Every alert that is pending (condition true, waiting out its for:) or firing. Empty (\"No data\") when healthy. What to check first: docs/runbooks (panel link).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 16,
+        "h": 6
+      },
+      "links": [
+        {
+          "title": "Runbooks",
+          "url": "https://github.com/cmpe273-GroupProject-7/cmpe273-flashgate/tree/main/docs/runbooks",
+          "targetBlank": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "State"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "firing": {
+                        "color": "red",
+                        "index": 0
+                      },
+                      "pending": {
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Severity"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "critical": {
+                        "color": "red",
+                        "index": 0
+                      },
+                      "warning": {
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "fields": ""
+        },
+        "sortBy": [
+          {
+            "displayName": "State",
+            "desc": false
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "ALERTS{alertstate=~\"firing|pending\"}",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "step": true
+            },
+            "indexByName": {
+              "alertstate": 0,
+              "alertname": 1,
+              "severity": 2,
+              "job": 3,
+              "instance": 4
+            },
+            "renameByName": {
+              "alertstate": "State",
+              "alertname": "Alert",
+              "severity": "Severity",
+              "job": "Job",
+              "instance": "Instance"
+            }
+          }
+        }
+      ]
+    },
     {
       "id": 1,
       "type": "row",
@@ -70,7 +377,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 7,
         "w": 24,
         "h": 1
       },
@@ -87,7 +394,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 1,
+        "y": 8,
         "w": 6,
         "h": 4
       },
@@ -141,7 +448,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 1,
+        "y": 8,
         "w": 6,
         "h": 4
       },
@@ -196,7 +503,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 1,
+        "y": 8,
         "w": 6,
         "h": 4
       },
@@ -251,7 +558,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 1,
+        "y": 8,
         "w": 6,
         "h": 4
       },
@@ -305,7 +612,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 5,
+        "y": 12,
         "w": 12,
         "h": 8
       },
@@ -381,7 +688,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 5,
+        "y": 12,
         "w": 12,
         "h": 8
       },
@@ -439,7 +746,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 13,
+        "y": 20,
         "w": 12,
         "h": 7
       },
@@ -488,7 +795,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 13,
+        "y": 20,
         "w": 12,
         "h": 7
       },
@@ -534,7 +841,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 27,
         "w": 24,
         "h": 1
       },
@@ -551,7 +858,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 21,
+        "y": 28,
         "w": 8,
         "h": 8
       },
@@ -600,7 +907,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 21,
+        "y": 28,
         "w": 8,
         "h": 8
       },
@@ -649,7 +956,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 21,
+        "y": 28,
         "w": 8,
         "h": 8
       },
@@ -698,7 +1005,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 29,
+        "y": 36,
         "w": 12,
         "h": 7
       },
@@ -747,7 +1054,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 29,
+        "y": 36,
         "w": 12,
         "h": 7
       },
@@ -793,7 +1100,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 43,
         "w": 24,
         "h": 1
       },
@@ -810,7 +1117,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 37,
+        "y": 44,
         "w": 8,
         "h": 7
       },
@@ -859,7 +1166,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 37,
+        "y": 44,
         "w": 8,
         "h": 7
       },
@@ -908,7 +1215,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 37,
+        "y": 44,
         "w": 8,
         "h": 7
       },
@@ -954,7 +1261,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 44,
+        "y": 51,
         "w": 24,
         "h": 1
       },
@@ -971,7 +1278,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 45,
+        "y": 52,
         "w": 12,
         "h": 8
       },
@@ -1052,7 +1359,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 45,
+        "y": 52,
         "w": 12,
         "h": 8
       },
@@ -1102,7 +1409,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 53,
+        "y": 60,
         "w": 12,
         "h": 8
       },
@@ -1152,7 +1459,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 53,
+        "y": 60,
         "w": 6,
         "h": 8
       },
@@ -1207,7 +1514,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 53,
+        "y": 60,
         "w": 6,
         "h": 8
       },
@@ -1262,7 +1569,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 61,
+        "y": 68,
         "w": 12,
         "h": 8
       },
@@ -1343,7 +1650,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 61,
+        "y": 68,
         "w": 12,
         "h": 8
       },
