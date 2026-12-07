@@ -32,3 +32,18 @@ Metrics:
 - queue_failed_users: unsuccessful attempts
 
 Scope: waiting-room admission only; reservation, payment, and oversell verification are future work.
+
+## Against the deployed AWS stack (#132)
+
+Run from a laptop, not the EC2 host. Seed a dedicated event on the host first so `evt-demo-1` is not sold out:
+
+    # on the host (SSM), in /opt/flashgate/current
+    sudo bash loadtests/seed-aws-event.sh evt-load-aws 2000
+
+Then on the laptop, from the repo root:
+
+    .\loadtests\aws.ps1 smoke          # Windows   | bash loadtests/aws.sh smoke
+    .\loadtests\aws.ps1 full 200       #           | bash loadtests/aws.sh full 200
+    .\loadtests\aws.ps1 queue 2000     #           | bash loadtests/aws.sh queue 2000
+
+`SITE` and `EVENT_ID` env vars override the defaults (`https://54-190-117-8.sslip.io`, `evt-load-aws`). The timeout is set to VUS/10 + 60 s because admission is throttled at 10 users/s. Keep `AUTH_REQUIRED=false` on the host while load testing. Full demo flow: `docs/DEMO.md`.
