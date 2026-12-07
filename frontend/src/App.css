@@ -208,6 +208,22 @@ button:hover:not(:disabled) {
   overflow-wrap: anywhere;
 }
 
+.waiting-room .seats-left {
+  display: inline-block;
+  margin: 12px 0 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #047857;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.waiting-room .seats-left-none {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
 .secondary-button {
   margin-top: 24px;
   background: #e2e8f0;

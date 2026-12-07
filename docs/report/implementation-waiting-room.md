@@ -2,8 +2,8 @@
 
 > **Owner:** Thanzeel. This is Thanzeel's subsection of section V (Implementation, one subsection per slice) of the
 > IEEE report (#78), and comes first in section V. Sections III-C and III-D give the design; this subsection adds the
-> details. Citation `[w1]` is new; `[r6]`, `[r9]` are from `architecture-integration.md` and `[i5]` from
-> `related-work.md`. The same text in LaTeX is in `implementation-waiting-room.tex`.
+> details. No new citations: `[q1]` is from `implementation-read-side.md`, `[r6]`, `[r9]` from
+> `architecture-integration.md` and `[i5]` from `related-work.md`. The same text in LaTeX is in `implementation-waiting-room.tex`.
 
 ## V-A. Waiting room: ingress and admission
 
@@ -51,7 +51,7 @@ same token back and is not re-queued.
 admission last published (10 users/s if none). An admitted token is `ADMITTED` and carries the admission
 token. A token in neither is `EXPIRED`.
 
-`GET /queue/stream` sends the same payload as Server-Sent Events [w1] every second and closes the stream
+`GET /queue/stream` sends the same payload as Server-Sent Events [q1] every second and closes the stream
 once the state is no longer `WAITING`. Each tick is a fresh read from Redis, so a stream cut by a dead replica
 resumes on another replica with the same token and loses nothing. The React client opens the stream after one status
 call. If the stream errors, it falls back to polling `/queue/status` every 3 s. Its join call is retried on
@@ -160,7 +160,3 @@ replicas answered, that the joins got one gap-free order and that repeated joins
 
 - **One slot per sale.** The sequencer and the queue of one event share one Redis slot, so one sale cannot
   grow past one Redis node (Section VII).
-
-## References (new in this subsection)
-
-[w1] WHATWG, "Server-sent events," *HTML Living Standard*, Sec. 9.2. [Online]. Available: https://html.spec.whatwg.org/multipage/server-sent-events.html

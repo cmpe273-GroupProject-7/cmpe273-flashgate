@@ -8,7 +8,7 @@ Due on Canvas **Sun Nov 30, 11:59 pm**, as one PDF with all four names.
 | II. Related work | everyone (draft: Juilee) | [`related-work.md`](related-work.md) |
 | **III. System architecture** | Thanzeel | [`architecture-integration.md`](architecture-integration.md), Fig. 1 in `figures/` |
 | **IV. Integration** (I1–I4, X5, drills) | Thanzeel | same file |
-| V. Implementation, one subsection per slice | each owner | A. waiting room and admission: Thanzeel, [`implementation-waiting-room.md`](implementation-waiting-room.md). B. booking path (gateway, booking, inventory) and drill D4: Juilee, [`implementation-booking-path.md`](implementation-booking-path.md). C. events, outbox and saga: Sukruti, [`implementation-events-saga.md`](implementation-events-saga.md). Still to write: read side and frontend (Ushasri) |
+| V. Implementation, one subsection per slice | each owner | A. waiting room and admission: Thanzeel, [`implementation-waiting-room.md`](implementation-waiting-room.md). B. booking path (gateway, booking, inventory) and drill D4: Juilee, [`implementation-booking-path.md`](implementation-booking-path.md). C. events, outbox and saga: Sukruti, [`implementation-events-saga.md`](implementation-events-saga.md). D. read side and frontend: Ushasri, [`implementation-read-side.md`](implementation-read-side.md) |
 | **VI. Evaluation** (U8 load test, U7 checks, drills D1–D4) | Ushasri | [`evaluation.md`](evaluation.md), Fig. 2 in `figures/`; numbers from `docs/U8-LOAD-TEST-RESULTS.md` and `drills/*/README.md` |
 | VII. Challenges, limitations, future work | everyone (draft: Juilee) | [`challenges-future-work.md`](challenges-future-work.md) |
 
@@ -47,9 +47,11 @@ node docs/report/check-refs.mjs --write  # after adding or changing a \cite or \
 - `architecture-integration.tex`: the same text in LaTeX for the Overleaf **IEEE Conference Template** (`IEEEtran`).
   References `r1`..`r9`.
 - `implementation-waiting-room.md` / `.tex`: Thanzeel's subsection of section V (ingress, admission, leases,
-  backpressure) with Table V-1 (backpressure thresholds). New reference `w1`.
+  backpressure) with Table V-1 (backpressure thresholds). Cites `q1` (SSE), `r6`, `r9` and `i5`.
 - `implementation-booking-path.md` / `.tex`: Juilee's subsection of section V (gateway, booking, inventory) with
   Table "Hold states" and drill D4, which the evaluation's drill table points to. References `j1`..`j3`.
+- `implementation-read-side.md` / `.tex`: Ushasri's subsection of section V (projector, query service, React app).
+  References `q1`..`q2`; also cites `r4` and `r7`.
 - `evaluation.md` / `.tex`: section VI (U8 load test, U7 checks, drills D1–D4, limitations) with Tables VI-1 to
   VI-3 and Fig. 2 (`figures/u8-grafana.png`, the Grafana screenshot from the 5,000-user run). References `u1`..`u2`.
 - `challenges-future-work.md` / `.tex`: section VII. No new references.

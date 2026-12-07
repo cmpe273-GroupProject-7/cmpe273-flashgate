@@ -2,8 +2,8 @@
 % LaTeX copy of implementation-waiting-room.md (converted by hand). Keep the two in sync.
 % In the IEEEtran main file (with \usepackage{graphicx,booktabs,url} from architecture-integration.tex), put
 % \input{implementation-waiting-room} first inside section V.
-% Merge the bibliography below into the report's single thebibliography (key w1); r6, r9 come from
-% architecture-integration.tex and i5 from related-work.tex.
+% No new references: q1 (SSE) comes from implementation-read-side.tex, r6 and r9 from architecture-integration.tex
+% and i5 from related-work.tex.
 
 \subsection{Waiting room: ingress and admission}\label{sec:waiting-room}
 
@@ -51,7 +51,7 @@ same token back and is not re-queued.
 admission last published (10 users/s if none). An admitted token is \texttt{ADMITTED} and carries the admission
 token. A token in neither is \texttt{EXPIRED}.
 
-\texttt{GET\ /queue/stream} sends the same payload as Server-Sent Events \cite{w1} every second and closes the stream
+\texttt{GET\ /queue/stream} sends the same payload as Server-Sent Events \cite{q1} every second and closes the stream
 once the state is no longer \texttt{WAITING}. Each tick is a fresh read from Redis, so a stream cut by a dead replica
 resumes on another replica with the same token and loses nothing. The React client opens the stream after one status
 call. If the stream errors, it falls back to polling \texttt{/queue/status} every 3~s. Its join call is retried on
@@ -164,7 +164,3 @@ replicas answered, that the joins got one gap-free order and that repeated joins
   grow past one Redis node (Section~VII).
 \end{itemize}
 
-% ---- Merge into the report's single thebibliography ----
-\begin{thebibliography}{1}
-\bibitem{w1} WHATWG, ``Server-sent events,'' \emph{HTML Living Standard}, Sec. 9.2. [Online]. Available: \url{https://html.spec.whatwg.org/multipage/server-sent-events.html}
-\end{thebibliography}

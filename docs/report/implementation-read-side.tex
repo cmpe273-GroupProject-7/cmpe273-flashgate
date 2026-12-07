@@ -1,0 +1,163 @@
+% Ushasri's subsection of section V (Implementation) of the IEEE report, #78.
+% LaTeX copy of implementation-read-side.md (converted by hand). Keep the two in sync.
+% In report.tex it is \input{implementation-read-side} inside section V. U7 and U8 are in section VI.
+% Merge the bibliography below into the report's single thebibliography (keys q1..q2); r4 and r7 come from
+% architecture-integration.tex. Section III-I still describes the first (Lua, +1/-1) projector and should be updated.
+
+\subsection{Read side and frontend: projector, query service and the React app}\label{sec:read-side}
+
+This slice is everything a buyer sees. The \textbf{projector} keeps a copy of the event list and of each event's seat
+counts in Redis, the \textbf{query} service serves that copy, and the \textbf{React app} takes the buyer from the event list
+through the waiting room to a confirmed booking. Projector and query are Node.js 22 services; the app is React 19
+built with Vite. Following CQRS \cite{r4}, the read side never decides anything: whether a seat can be sold is decided
+only by inventory in PostgreSQL (Section~\ref{sec:booking-path}). The read side only has to be fast, cheap and close
+enough to the truth.
+
+\subsubsection{Projector: seat counts recounted from PostgreSQL}
+
+At start-up the projector runs one query that joins \texttt{events} with \texttt{tickets} and counts each event's seats by state.
+It writes every event's counts to \texttt{\{evt:\textless{}eventId\textgreater{}\}:avail} (a hash with \texttt{available}, \texttt{held} and \texttt{sold}) and the event
+list, ordered by start time, to \texttt{events:list} as one JSON string. Start-up \textbf{overwrites} both, so counts that went
+wrong while the projector was down are replaced.
+
+It then joins the Kafka consumer group \texttt{projector} on three topics: \texttt{booking-created}, \texttt{booking-confirmed} and
+\texttt{inventory-released}. For each message it checks the payload (a valid event id and a non-empty list of ticket ids;
+anything else is retried and then sent to the DLQ by the shared consumer helper) and then:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  recounts that event's seats in PostgreSQL by state, with one \texttt{COUNT(*)\ FILTER} query on \texttt{tickets};
+\item
+  writes all three counts with \textbf{one} \texttt{HSET}, so a reader never sees a half-updated count.
+\end{enumerate}
+
+The message says \emph{which} event changed; the database says what its counts now are. A recount gives the same answer
+however often it runs and in whatever order the messages arrive. So the projector needs no record of the messages it
+has processed (it runs the consumer helper with deduplication off), a redelivery or a replay from the start of the
+topics changes nothing, and a wrong count is corrected by the next message for that event.
+
+\textbf{Why not +1/$-$1.} The first projector (U4) applied each event as a change: \texttt{booking-created} moved seats from
+available to held, \texttt{booking-confirmed} from held to sold, \texttt{inventory-released} from held back to available. A Lua
+script applied the change atomically, kept a set of processed message ids so a repeat counted once, and refused any
+change that would make a count negative. Its unit tests passed, but a run on the full Docker stack showed counts far
+from the database (for example 0 / 0 / 500 shown against 71 / 0 / 429 real). Three causes:
+
+\begin{itemize}
+\item
+  the three topics are not ordered against each other, so a \texttt{booking-confirmed} could arrive before its
+  \texttt{booking-created}; the change would go negative, was refused, and the message ended in the DLQ, so the error stayed;
+\item
+  a new consumer group replays the topics from the beginning \emph{on top of} the start-up snapshot, counting history
+  twice;
+\item
+  start-up used \texttt{HSETNX} (set only if missing), so a restart kept the wrong numbers.
+\end{itemize}
+
+Recounting removes all three (\#107). The lesson for us was that per-message deltas need an order the topics did not
+give, while a recount of the source of truth needs no order at all.
+
+\subsubsection{Query service}
+
+The query service has two endpoints, both read only from Redis:
+
+\begin{itemize}
+\item
+  \texttt{GET\ /events} returns \texttt{events:list} as stored, or \texttt{\{\ "events":\ {[}{]}\ \}} if the projector has not written it yet, so the
+  page can still load before the projector starts.
+\item
+  \texttt{GET\ /events/:eventId/availability} returns \texttt{\{\ eventId,\ available,\ held,\ sold\ \}}. The event id must match
+  \texttt{\^{}{[}A-Za-z0-9\_.@-{]}\{1,64\}\$} (\texttt{400} otherwise) before it is used in a Redis key. A missing hash is \texttt{404}. Each count
+  must be a whole number; if Redis holds anything else the service answers \texttt{500} instead of passing a wrong number
+  to the page.
+\end{itemize}
+
+Browsing therefore never touches PostgreSQL: a crowd refreshing the event list costs one Redis read per request, and
+the query service can be scaled out freely because it keeps no state. Like every service it exposes \texttt{/healthz} and
+Prometheus metrics through the shared \texttt{createApp}.
+
+\subsubsection{The React app}
+
+The app is a single page with no router. Which screen shows is decided by what the buyer holds, in this order: a
+hold id (booking result), an admission token (checkout), a queue token (waiting room), an event waiting for sign-in
+(sign-in), and otherwise the landing page or the event list. All tokens live only in React state, never in
+\texttt{localStorage}. The NGINX proxy serves the built app and routes \texttt{/queue}, \texttt{/events}, \texttt{/auth} and \texttt{/bookings} from the
+same origin (Section~III-B), so the app needs no CORS and the sign-in cookie is sent with every call.
+
+\textbf{Browsing and sign-in.} The landing page, the event list and the seat counts are public. Each event card asks the
+query service for its counts every 5~s and shows ``N available $\cdot$ N held $\cdot$ N sold'', or ``Sold out'' with the Select button
+disabled. Sign-in (\#77) is asked for only when the buyer presses \emph{Join}: the app shows a two-step form (email, then
+the 6-digit code), maps each error code from the gateway to a message (\texttt{invalid\_code}, \texttt{too\_many\_attempts},
+\texttt{rate\_limited} with its wait time, \texttt{mail\_unavailable}), and after sign-in joins the event the buyer picked. The page
+never sees a password or a session token; the gateway keeps the session in an \texttt{HttpOnly} cookie.
+
+\textbf{Waiting room.} Join is retried up to three times (after 300, 1000 and 2000~ms) on a \texttt{502}, \texttt{503} or \texttt{504} or a lost
+connection. This was added after drill D1, where a few joins hit an ingress replica that had just been killed. The
+retry is safe because join is idempotent per event and user: it returns the same queue token and place, which also
+means a buyer who reloads the page and joins again keeps their place. The waiting room first reads
+\texttt{/queue/status}, then opens a Server-Sent Events stream \cite{q1} for live position and estimated wait. If the stream
+fails, it closes it and polls every 3~s instead. Both stop at \texttt{ADMITTED}, when the page offers \emph{Continue to checkout}
+with the admission token, or at \texttt{EXPIRED}.
+
+\textbf{Checkout and result.} Checkout reserves 1--4 seats through the gateway with the admission token and an
+\texttt{Idempotency-Key}. The key is created once per checkout and kept (\#126): the gateway binds an admission token to the
+first key used with it, so a new key after a failed try would get \texttt{token\_already\_used} and cost the buyer their turn.
+With one key, a retry after a lost reply returns the same hold, and a \texttt{sold\_out} can be retried with fewer seats. Pay
+has its own key, so a double click starts one payment. Error codes from the gateway (\texttt{sold\_out}, \texttt{token\_expired},
+\texttt{sign\_in\_required}) are shown as plain instructions. The result page then reads \texttt{GET\ /bookings/:holdId} every 3~s
+until the hold is \texttt{CONFIRMED}, \texttt{RELEASED} or \texttt{EXPIRED}, because payment finishes asynchronously in the saga.
+
+Every network effect is started from a React effect that stops its timer or stream when the screen changes \cite{q2}, so
+leaving a screen never leaves a poll running in the background.
+
+\subsubsection{Testing}
+
+\begin{itemize}
+\item
+  \textbf{Query:} 5 tests against a real Redis: both endpoints, \texttt{404} for a missing event, \texttt{400} for a bad event id, and
+  \texttt{500} for a count that is not a number.
+\item
+  \textbf{Projector:} 7 tests against a real Redis, with the PostgreSQL count replaced by a stand-in: each event writes
+  the true counts; \texttt{booking-confirmed} before \texttt{booking-created} still ends at the truth; the same message twice
+  changes nothing; wrong numbers in Redis are replaced by the next message; start-up overwrites old counts; invalid
+  payloads and unknown types are rejected.
+\item
+  \textbf{Frontend:} there are no automated UI tests. Each change was checked with ESLint and a production build, and the
+  whole flow was run by hand in a browser against the full Docker stack. A proxy test checks that every path the app
+  calls in \texttt{api.js} is routed to the right service, so a new call cannot ship without a route.
+\item
+  \textbf{System level:} integration step I4 (bookings $\rightarrow$ projector $\rightarrow$ query $\rightarrow$ UI) and the U7 checks and U8 load test
+  (Section~\ref{sec:eval}) cover this slice together with the rest of the system.
+\end{itemize}
+
+\subsubsection{Trade-offs}
+
+\begin{itemize}
+\item
+  \textbf{A query per message.} Each message costs one count in PostgreSQL. The count reads every seat of the event; on
+  our local data (10,500 seats) it was a sequential scan of about 15~ms, because the only index on \texttt{event\_id} covers
+  just \texttt{AVAILABLE} seats. At 10 buyers/s (three messages each) that is fine, but the projector handles one message at
+  a time, so above roughly 20 buyers/s it would fall behind. Counts would then lag, not be wrong. An index on
+  \texttt{tickets\ (event\_id,\ status)} would turn the scan into an index-only count.
+\item
+  \textbf{One projector.} A recount is read then write. With one projector handling one message at a time, a newer count
+  can never be overwritten by an older one. With several projectors it could be, until the next message for that
+  event.
+\item
+  \textbf{The event list is built at start-up only.} Messages update seat counts, not the list, so an event added to
+  PostgreSQL later appears after the projector restarts. Events are seeded with the database schema or by test
+  scripts, so this was acceptable here.
+\item
+  \textbf{Counts can be a few seconds old.} The read model is eventually consistent \cite{r7} and the cards refresh every
+  5~s, so a card can show seats that were just sold. The buyer then gets \texttt{sold\_out} from inventory at checkout, which
+  the page explains. A wrong count can mislead, but it can never sell a seat twice.
+\item
+  \textbf{Polling after a stream error.} Once its SSE stream fails, the waiting room stays on 3~s polling instead of
+  reconnecting the stream, which costs more requests but keeps the page simple.
+\end{itemize}
+
+% ---- Merge into the report's single thebibliography ----
+\begin{thebibliography}{2}
+\bibitem{q1} WHATWG, ``Server-sent events,'' \emph{HTML Living Standard}. [Online]. Available: \url{https://html.spec.whatwg.org/multipage/server-sent-events.html}
+\bibitem{q2} Meta Open Source, ``Synchronizing with Effects,'' \emph{React documentation}. [Online]. Available: \url{https://react.dev/learn/synchronizing-with-effects}
+\end{thebibliography}
