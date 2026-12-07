@@ -70,6 +70,16 @@ export function getEvents() {
   return request('/events')
 }
 
+// Admin only (#169): create an event with general-admission seats. Resolves { id, name, venue, startsAt,
+// priceCents, seats, listed }; listed is false if the events list did not refresh. 403 for non-admins.
+export function createEvent(event) {
+  return request('/admin/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(event),
+  })
+}
+
 // Live seat counts for one event: { eventId, available, held, sold }. 404 until the read model has the event.
 export function getAvailability(eventId) {
   return request(`/events/${encodeURIComponent(eventId)}/availability`)

@@ -4,6 +4,7 @@ import {
 import { AdmissionGuard, GatewayError } from './guard.js';
 import { AuthService } from './auth.js';
 import { consoleMailer } from './mailer.js';
+import { registerAdminRoutes, isAdmin } from './admin.js';
 
 const SERVICE = 'gateway';
 
@@ -20,6 +21,7 @@ export function buildApp({
   redis, secret, bookingUrl, bookingTimeoutMs = 5000, authRequired = false,
   sessionSecret = DEFAULT_SESSION_SECRET, sessionTtlSeconds = 43200, cookieSecure = false,
   mailer = consoleMailer(), devCodes = false, authLimits,
+  adminEmails = new Set(), inventoryUrl = 'http://localhost:3005', projectorUrl = 'http://localhost:3011',
 }) {
   const { app, registry, client } = createApp(SERVICE);
   // Requests arrive through the edge proxy (and Caddy on AWS), all on private addresses. Trusting only those
@@ -113,13 +115,15 @@ export function buildApp({
     const session = sessionOf(req);
     res.set('Cache-Control', 'no-store');
     if (!session) return res.status(401).json({ error: 'not_signed_in' });
-    res.json({ userId: session.sub, email: session.email });
+    res.json({ userId: session.sub, email: session.email, isAdmin: isAdmin(session, adminEmails) });
   });
 
   app.post('/auth/logout', (req, res) => {
     res.set('Set-Cookie', clearSessionCookie({ secure: cookieSecure }));
     res.status(204).end();
   });
+
+  registerAdminRoutes(app, { handle, sessionOf, adminEmails, inventoryUrl, projectorUrl });
 
   const idempotencyHeader = (req) => (req.get('Idempotency-Key') ? { 'Idempotency-Key': req.get('Idempotency-Key') } : {});
 

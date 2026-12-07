@@ -8,6 +8,7 @@ import BookingResult from './BookingResult'
 import SignIn from './SignIn'
 import SeatMap from './SeatMap'
 import Profile from './Profile'
+import Admin from './Admin'
 import { formatEventDate, formatPrice } from './format'
 import { Icon, Logo, Spinner } from './ui'
 import './App.css'
@@ -322,6 +323,17 @@ export default function App() {
     setPage('events')
   }
 
+  // Admin page (#169), linked in the header only for admins.
+  function handleOpenAdmin() {
+    setPage('admin')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  // A new event was created: reload the list so it shows up without a page reload.
+  function handleEventCreated() {
+    getEvents().then((data) => setEvents(normalizeEvents(data))).catch(() => {})
+  }
+
   function handleGoHome() {
     setPage('home')
   }
@@ -355,6 +367,11 @@ export default function App() {
               <button type="button" className="nav-button" onClick={handleBrowseEvents}>
                 <span className="nav-long">Browse events</span>
                 <span className="nav-short">Events</span>
+              </button>
+            )}
+            {user?.isAdmin && !inFlow && (
+              <button type="button" className="nav-button" onClick={handleOpenAdmin}>
+                Admin
               </button>
             )}
             {user && (
@@ -434,6 +451,8 @@ export default function App() {
               onCancel={handleCancelSignIn}
             />
           </div>
+        ) : page === 'admin' && user ? (
+          <Admin user={user} onCreated={handleEventCreated} onBrowseEvents={handleBrowseEvents} />
         ) : page === 'profile' && user ? (
           <Profile user={user} onBrowseEvents={handleBrowseEvents} onSignedOut={handleSessionEnded} />
         ) : page === 'home' ? (

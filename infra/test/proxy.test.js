@@ -40,6 +40,7 @@ function frontendCalls() {
 
 const expected = {
   '/queue/': { upstream: 'ingress' }, '/bookings': { host: 'gateway' }, '/events': { host: 'query' }, '/auth/': { host: 'gateway' },
+  '/admin/': { host: 'gateway' },
 };
 
 test('every API path the frontend calls is routed to its service', () => {

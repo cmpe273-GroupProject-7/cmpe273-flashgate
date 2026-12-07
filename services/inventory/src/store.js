@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { withTransaction } from '@flashgate/common';
+import { parseNewEvent, InvalidEvent } from './events.js';
 
 /**
  * Ticket holds in PostgreSQL (contracts/db/schema.sql). A hold can never oversell and is all-or-nothing:
@@ -174,6 +175,32 @@ export class InventoryStore {
         ticketIds: ticketIds.map(String),
         expiresAt: inserted.rows[0].expires_at.toISOString(),
       };
+    });
+  }
+
+  /**
+   * Create an event and its general-admission seats GA-1..GA-n (admin page, #169), in one transaction so a failure
+   * never leaves an event without seats. Only the gateway calls this, after checking that the caller is an admin.
+   */
+  async createEvent(body = {}, { now } = {}) {
+    let e;
+    try {
+      e = parseNewEvent(body, { now });
+    } catch (err) {
+      if (err instanceof InvalidEvent) throw bad(err.message);
+      throw err;
+    }
+    return this.#run('create_event', async (tx) => {
+      const { rowCount } = await tx.query(
+        `INSERT INTO events (id, name, venue, starts_at, price_cents) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`,
+        [e.id, e.name, e.venue, e.startsAt, e.priceCents],
+      );
+      if (rowCount === 0) throw new InventoryError(409, 'event_exists', `an event with id ${e.id} already exists`);
+      await tx.query(
+        `INSERT INTO tickets (event_id, seat_label) SELECT $1, 'GA-' || g FROM generate_series(1, $2::int) g`,
+        [e.id, e.seats],
+      );
+      return { id: e.id, name: e.name, venue: e.venue, startsAt: e.startsAt.toISOString(), priceCents: e.priceCents, seats: e.seats };
     });
   }
 

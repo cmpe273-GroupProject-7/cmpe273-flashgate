@@ -136,6 +136,10 @@ services:
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-}
       AUTH_DEV_CODES: ${AUTH_DEV_CODES:-false}
+      # Admin page (#169): comma-separated emails that may create events once signed in. Empty = no admins.
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      INVENTORY_URL: "http://inventory:3005"
+      PROJECTOR_URL: "http://projector:3011"
   booking:          { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: booking } },          ports: ["3004:3004"], environment: { <<: *service-env, INVENTORY_URL: "http://inventory:3005" } }
   inventory:        { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: inventory } },        ports: ["3005:3005"] }
   saga:             { <<: *service, build: { context: .., dockerfile: infra/Dockerfile.service, args: { SERVICE: saga } },             ports: ["3006:3006"] }

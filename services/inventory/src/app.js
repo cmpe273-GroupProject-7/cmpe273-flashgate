@@ -68,5 +68,13 @@ export function buildApp({ pool, holdTtlSeconds = 300, expiryIntervalMs, expiryB
     res.json(body);
   }));
 
+  // Admin event creation (#169), called by the gateway after its admin check:
+  // { id?, name, venue, startsAt, priceCents, seats } -> 201 event, 400 bad_request, 409 event_exists
+  app.post('/inventory/events', handle(async (req, res) => {
+    const event = await store.createEvent(req.body ?? {});
+    log(SERVICE, 'info', 'event created', { eventId: event.id, seats: event.seats });
+    res.status(201).json(event);
+  }));
+
   return { app, store, expirer };
 }

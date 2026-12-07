@@ -1,0 +1,34 @@
+/* Admin page (#169). Reuses .card, .join-form, .field, .notice and .eyebrow from App.css. */
+.container.admin-page {
+  padding-top: var(--space-7);
+  max-width: 720px;
+}
+
+.admin-card {
+  padding: var(--space-6);
+}
+
+.admin-card h1 {
+  margin: var(--space-1) 0 var(--space-2);
+  font-size: 28px;
+}
+
+.join-form.admin-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.admin-form .admin-wide {
+  grid-column: 1 / -1;
+}
+
+.admin-created {
+  margin-top: var(--space-4);
+}
+
+@media (max-width: 640px) {
+  .join-form.admin-form {
+    grid-template-columns: 1fr;
+  }
+}
