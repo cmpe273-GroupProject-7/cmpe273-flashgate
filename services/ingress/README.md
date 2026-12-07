@@ -10,8 +10,9 @@
 and remembers the token for the user (plus token -> userId in `:owners`, which admission needs for the JWT `sub`). Because the sequencer and queue live in one hash-tagged slot, ordering is strict across any
 number of ingress nodes. Position = `ZRANK + 1`.
 
-If the user's admission token has expired (or their token is `EXPIRED`), join hands out a new place at the back of the line
-instead of the dead token. A second Lua script swaps the user's token only if it is still the old one, so concurrent re-joins create one new place (#92). See `contracts/redis-keys.md` for the key layout and the ingress/admission contract.
+If the user's admission token has expired, was already used for a reservation (`admission:used:<jti>`, written by the
+gateway), or their token is `EXPIRED`, join hands out a new place at the back of the line instead of the dead token:
+one pass is one turn. A second Lua script swaps the user's token only if it is still the old one, so concurrent re-joins create one new place (#92). See `contracts/redis-keys.md` for the key layout and the ingress/admission contract.
 
 | Endpoint | Purpose |
 |---|---|
@@ -43,3 +44,4 @@ npm test -w @flashgate/ingress         # needs Redis (REDIS_URL or TEST_REDIS_UR
 - [x] 3 replicas behind the NGINX proxy, FIFO verified with `npm run check:fifo` (T2)
 - [x] Grafana panels: queue depth, joins/s, replica up (FlashGate overview, T5)
 - [x] Re-join after the admission token expires gets a new place at the back instead of the dead token (#92)
+- [x] Re-join after the admission token was used for a reservation also gets a new place at the back (#164)
