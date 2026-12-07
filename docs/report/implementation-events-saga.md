@@ -2,11 +2,11 @@
 
 > **Owner:** Sukruti. This is Sukruti's subsection of section V (Implementation, one subsection per slice) of the
 > IEEE report (#78). Sections III-G to III-I give the overview; this subsection adds the details. D2 and D3, the drills
-> for this slice, are in section VI (Table VI-3) and section IV-C and are only pointed to here.
+> for this slice, are in section VI (Table VI-4) and section IV-C and are only pointed to here.
 > Citations `[s1]`–`[s3]` are new (they go after `u2` in the merged list); `[r1]`, `[r2]`, `[r3]`, `[r5]` and `[r7]` are
 > from `architecture-integration.md`, `[j1]` from `implementation-booking-path.md`. The same text in LaTeX is in
 > `implementation-events-saga.tex`.
-> #124, #125 and #127 are all merged, so every part described here is on main. Sections IV-B, VI-G and VII were
+> #124, #125 and #127 are all merged, so every part described here is on main. Sections IV-B, VI-H and VII were
 > updated for #127 along with the waiting-room subsection.
 
 ## V-?. Events and the payment saga: outbox, Kafka consumers, saga, payment and notification
@@ -138,7 +138,7 @@ outbox-publisher 17, saga 46, payment 27, notification 12. The key ones:
 
 **Failure scenarios.** The unit tests check each guard alone. Seven failure scenarios check them together on the full
 stack, by breaking one part of this slice on purpose while bookings are in flight; each ends in PASS or FAIL
-(Table V-?). F6 and F7 are drills D2 and D3, scripts in the repository (`drills/d2`, `drills/d3`; Table VI-3).
+(Table V-?). F6 and F7 are drills D2 and D3, scripts in the repository (`drills/d2`, `drills/d3`; Table VI-4).
 F1 to F5 run on the full Docker Compose stack: they stop or kill one component in the middle of steady booking
 traffic, start it again and wait for every booking to finish. Each booking in that traffic is a full user flow (join
 the line, reserve, pay), and each of F1 to F5 checks three kinds of things:

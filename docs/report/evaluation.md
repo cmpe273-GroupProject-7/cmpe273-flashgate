@@ -129,10 +129,52 @@ After the run, PostgreSQL held 6,900 SOLD seats and 3,100 AVAILABLE out of 10,00
 left and no user was waiting. U7 passed both checks: no oversell, and all 7,001 admissions recorded for the event, from
 this run and the earlier ones, were in join order.
 
-### F. Results: failure drills
+### F. Results: the AWS deployment
+
+On December 7, 2026 we ran the same k6 script against the live deployment, https://flashgate.duckdns.org: one EC2
+host in us-west-2 (m7i-flex.large, 2 vCPU, 8 GB) running the full Docker Compose stack behind Caddy. k6 ran on a
+laptop over the public internet, so every request went through HTTPS, Caddy and the NGINX proxy, unlike the local runs.
+The runs used a dedicated event, `evt-load-aws`, so the demo event was never touched. Admission stayed at 10 users/s,
+and the admission timeout was VUs/10 + 60 s. Table VI-3 shows the results.
+
+| Metric | Smoke | Full | Payment down |
+|---|--:|--:|--:|
+| VUs | 1 | 200 | 200 |
+| Joined / admitted | 1 / 1 | 200 / 200 | 200 / 200 |
+| Reserved | 1 | 200 | 200 |
+| Confirmed within 30 s (k6) | 1 | 200 | 0 |
+| Confirmed in the end | 1 | 200 | 200 |
+| HTTP requests (failed) | 9 (0) | 3,273 (0) | – (0) |
+| All HTTP p95 | 111 ms | 167 ms | – |
+| Reserve p95 | 132 ms | 245 ms | – |
+| Pay p95 | 47 ms | 154 ms | – |
+| Duration | 4.8 s | 23.2 s | – |
+
+*Table VI-3. k6 against the AWS deployment, December 7, 2026 (event `evt-load-aws`). Latencies are client-side p95,
+including the internet round trip. In the third run the payment service was stopped on purpose.*
+
+**Healthy runs.** The smoke run (one user) and the full run (200 users at once) both passed: every user joined, was
+admitted, reserved a seat, paid and reached `CONFIRMED`, with no failed HTTP request out of 3,273. In the 200-user run
+the whole sale took 23.2 s, with a request rate of about 141 requests/s. The p95 of all requests was 167 ms, reserve
+245 ms and pay 154 ms. These are higher than the local runs (Table VI-1) because each request now crosses the
+internet, TLS and two proxies, and 200 users share a 2-vCPU host; they are still well under a second. The median user
+finished in about 13 s, mostly time spent waiting for admission.
+
+**Payment service down.** We then ran 200 more users while the payment service was stopped (about 3:43 to 3:46 PM PT).
+All 200 joined, were admitted and reserved a seat, and their Pay requests were accepted, with no failed HTTP request.
+k6 marked all 200 as failed, but only because it waits at most 30 s for a booking to reach `CONFIRMED`. No booking was
+released. They stayed in payment pending, because the saga treats an unreachable payment service as our outage, not
+the user's: it keeps retrying the charge with backoff for up to 15 minutes (`SAGA_MAX_CHARGE_AGE_MS`), and the 60 s
+payment deadline only starts once payment accepts the charge. When we started the payment service again, the saga sent
+the charges and all 200 bookings were confirmed. Prometheus then showed 401 seats SOLD for the event (1 + 200 + 200),
+0 HELD and 0 released: no seat was lost, sold twice or left stuck. The "failure" in k6 was a client-side timeout, not
+a lost booking. A user in this situation sees the booking as pending and gets the confirmation late, instead of losing
+the seat.
+
+### G. Results: failure drills
 
 The load test shows behaviour when nothing breaks. The drills (Section IV-C) break things on purpose during live
-traffic, on the full Docker Compose stack, and end in PASS or FAIL. Table VI-3 summarizes them.
+traffic, on the full Docker Compose stack, and end in PASS or FAIL. Table VI-4 summarizes them.
 
 | Drill | Fault injected | Result |
 |---|---|---|
@@ -141,12 +183,12 @@ traffic, on the full Docker Compose stack, and end in PASS or FAIL. Table VI-3 s
 | D3 | 10 identical Pay clicks, 10 concurrent saga charges, a resent payment event, payment killed mid-charge | each case: exactly 1 charge, 1 confirmation, 1 message |
 | D4 | a user reserves 2 seats and never pays; inventory killed past a hold's deadline | 2/2 runs, 30/30 checks: hold expired 2 s after its deadline, seats back on sale, late Pay refused, next user bought exactly those seats, expiry happened exactly once after the restart |
 
-*Table VI-3. Failure drills. Details of D1–D3 are in Section IV-C and of D4 in Section V.*
+*Table VI-4. Failure drills. Details of D1–D3 are in Section IV-C and of D4 in Section V.*
 
 Together with the load test, the drills cover the fourth goal: a crashed replica, a crashed consumer, a repeated
 request and an abandoned checkout each left every user with exactly one correct outcome.
 
-### G. Limitations
+### H. Limitations
 
 These results should be read with the following limits in mind.
 
@@ -163,7 +205,8 @@ These results should be read with the following limits in mind.
   change.
 - **Local services, direct calls.** The services ran as single local processes, not on the AWS deployment, and the
   test reached ingress and the gateway directly rather than through the NGINX proxy and its three ingress replicas.
-  The proxy and replicas were tested separately in D1.
+  The proxy and replicas were tested separately in D1. The AWS runs (Section VI-F) did go through Caddy and NGINX on the real
+  deployment, but only with 200 users at a time on one 2-vCPU host, and without the U7 checks.
 - **Mock payments and one seat per user.** Payment latency is that of the mock payment service, not a real
   provider, and each VU bought one seat.
 - **Polling, not SSE.** k6 users polled `/queue/status` every second instead of holding an SSE stream as the browser
