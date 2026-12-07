@@ -9,6 +9,7 @@ import {
 } from '@flashgate/common';
 import { applyBookingEvent } from './projector.js';
 import { initializeReadModel } from './bootstrap.js';
+import { ensureSectionsSchema } from './schema.js';
 
 const SERVICE = 'projector';
 const PORT = Number(env('PORT', '3011'));
@@ -29,6 +30,10 @@ async function main() {
   try {
     await redis.ping();
     await pool.query('SELECT 1');
+
+    if (await ensureSectionsSchema(pool)) {
+      log(SERVICE, 'info', 'added the sections table and tickets.section_id (#134)');
+    }
 
     const eventCount = await initializeReadModel(pool, redis);
     log(SERVICE, 'info', 'read model initialized', { eventCount });
