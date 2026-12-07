@@ -61,6 +61,23 @@ echo "== starting"
 dc up -d --remove-orphans
 ln -sfn "$RELEASE" /opt/flashgate/current
 
+# Demo events (#166). The AWS database outlives releases, so initdb never re-runs schema.sql or seed-events.sql there:
+# apply the (idempotent) seed on every deploy, then restart the projector so the events list it caches in Redis
+# includes them. A failure here only warns: it must never take the site down.
+echo "== seeding events"
+seeded=
+for _ in $(seq 1 30); do
+  if dc exec -T postgres psql -U flashgate -d flashgate -tAc "SELECT 1 FROM events WHERE id = 'evt-demo-1'" 2>/dev/null | grep -q 1; then
+    if dc exec -T postgres psql -q -U flashgate -d flashgate -v ON_ERROR_STOP=1 < "$RELEASE/contracts/db/seed-events.sql" \
+       && dc restart projector >/dev/null; then
+      seeded=1
+    fi
+    break
+  fi
+  sleep 2
+done
+[ -n "$seeded" ] || echo "!! event seed was not applied; the site still runs with the events it had" >&2
+
 echo "== waiting for https://$SITE_ADDRESS"
 ok=
 for _ in $(seq 1 60); do
