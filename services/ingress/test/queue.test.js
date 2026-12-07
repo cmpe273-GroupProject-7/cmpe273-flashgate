@@ -2,7 +2,9 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { Redis } from 'ioredis';
 import { signAdmissionToken } from '@flashgate/common';
-import { WaitingRoomQueue, keys, eventIdFromToken, newQueueToken, admissionTokenExpiryMs, BadInput } from '../src/queue.js';
+import {
+  WaitingRoomQueue, keys, eventIdFromToken, newQueueToken, admissionTokenExpiryMs, admissionTokenJti, usedKey, BadInput,
+} from '../src/queue.js';
 import { tryConnect, uniqueEvent, cleanup, REDIS_URL } from './helpers.js';
 
 let redis;
@@ -181,6 +183,45 @@ test('#92: re-joining after the admission token expired puts the user at the bac
     const fresh = await admit(eventId, rejoin, 'alice', { now: clock });
     assert.deepEqual(await q.status(rejoin.queueToken), { state: 'ADMITTED', admissionToken: fresh });
   } finally { await cleanup(redis, eventId); }
+});
+
+test('admissionTokenJti reads the jti claim, or null', () => {
+  const jwt = signAdmissionToken({ userId: 'u', eventId: 'e', queueToken: 'q', seq: 1 }, { secret: 's', jti: 'abc-123' });
+  assert.equal(admissionTokenJti(jwt), 'abc-123');
+  assert.equal(admissionTokenJti('jwt.goes.here'), null);
+  assert.equal(admissionTokenJti(undefined), null);
+});
+
+test('re-joining after the pass was used for a reservation puts the user at the back of the line (one pass = one turn)', async (t) => {
+  if (skipIfNoRedis(t)) return;
+  const eventId = uniqueEvent();
+  const q = new WaitingRoomQueue(redis);
+  let jti;
+  try {
+    const a = await q.join(eventId, 'alice');
+    const jwt = await admit(eventId, a, 'alice');
+    jti = admissionTokenJti(jwt);
+    const b = await q.join(eventId, 'bob');
+
+    // Still valid and unused: same pass (a refresh or second tab never costs the turn).
+    assert.equal((await q.join(eventId, 'alice')).queueToken, a.queueToken);
+
+    await redis.set(usedKey(jti), 'reserve-key-1', 'EX', 300); // what the gateway writes on reserve
+    const rejoin = await q.join(eventId, 'alice');
+    assert.notEqual(rejoin.queueToken, a.queueToken);
+    assert.equal(rejoin.state, 'WAITING');
+    assert.equal(rejoin.alreadyJoined, false);
+    assert.equal(rejoin.position, 2); // behind bob
+    assert.deepEqual(await redis.zrange(keys.queue(eventId), 0, -1), [b.queueToken, rejoin.queueToken]);
+
+    // Joining again keeps the new place.
+    const again = await q.join(eventId, 'alice');
+    assert.equal(again.queueToken, rejoin.queueToken);
+    assert.equal(again.alreadyJoined, true);
+  } finally {
+    if (jti) await redis.del(usedKey(jti));
+    await cleanup(redis, eventId);
+  }
 });
 
 test('#92: a user whose token is EXPIRED (in neither queue nor admitted) can join again', async (t) => {

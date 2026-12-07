@@ -56,7 +56,7 @@ function tierSeats(sections) {
   return tiers
 }
 
-export default function WaitingRoom({ queueToken, eventId, eventName, onLeave, onCheckout }) {
+export default function WaitingRoom({ queueToken, eventId, eventName, note, onLeave, onCheckout }) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
   const [connection, setConnection] = useState('Connecting')
@@ -280,6 +280,8 @@ export default function WaitingRoom({ queueToken, eventId, eventName, onLeave, o
               {formatSeatsLeft(seatsLeft)}
             </p>
           )}
+
+          {note && <p className="lead">{note}</p>}
 
           {seatsLeft > 0 && tiers.length > 1 && (
             // Per tier (#138), so people know early whether the tier they want is going. Text, not colour only.

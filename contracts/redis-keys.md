@@ -13,7 +13,7 @@ Cluster-safe: keys for one event share the hash tag `{evt:<eventId>}` so Lua scr
 | `{evt:<eid>}:admit_rate` | string (number) | admission | current admission rate in users/second; ingress uses it for `estimatedWaitSeconds` (falls back to `DEFAULT_ADMIT_RATE`) |
 | `{evt:<eid>}:inflight` | string (int) | admission | current bounded in-flight count (mirror of `ZCARD :leases` after expiry) |
 | `{evt:<eid>}:leases` | sorted set | admission | member = queue token of an admitted user, score = lease expiry (ms). Counts toward the in-flight cap until it expires or is released via `POST /admission/release` (added in T4, additive) |
-| `admission:used:<jti>` | string, TTL | gateway | replay protection; value = the `Idempotency-Key` that consumed the token, TTL = the token's remaining lifetime |
+| `admission:used:<jti>` | string, TTL | gateway | replay protection; value = the `Idempotency-Key` that consumed the token, TTL = the token's remaining lifetime. Ingress reads it on re-join: a used pass sends the user to the back of the line |
 | `auth:code:<emailHash>` | hash, TTL 10 min | gateway | one-time sign-in code: its HMAC (never the code itself) and the wrong attempts so far; deleted when used or after 5 wrong tries (#77, `openapi/auth.yaml`) |
 | `auth:cooldown:<emailHash>` | string, TTL 30 s | gateway | at most one code per email every 30 s |
 | `auth:rate:email:<emailHash>` | string (int), TTL 1 h | gateway | codes sent to one email in the last hour (at most 5) |
