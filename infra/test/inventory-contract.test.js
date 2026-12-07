@@ -6,8 +6,10 @@ import { read, readYaml, ROOT } from './helpers.js';
 const spec = () => readYaml(ROOT, 'contracts', 'openapi', 'inventory.yaml');
 const appJs = () => read(ROOT, 'services', 'inventory', 'src', 'app.js');
 const storeJs = () => read(ROOT, 'services', 'inventory', 'src', 'store.js');
+// Handlers call InventoryStore (store.js) or, for face-value transfers (#145), TicketTransfers (transfers.js).
+const sources = () => [storeJs(), read(ROOT, 'services', 'inventory', 'src', 'transfers.js')];
 
-/** `post /inventory/holds/{holdId}/confirm` -> the InventoryStore method its handler calls ('confirm'). */
+/** `post /inventory/holds/{holdId}/confirm` -> the store method its handler calls ('confirm'). */
 function routes() {
   const src = appJs();
   const found = [...src.matchAll(/app\.(get|post|put|patch|delete)\('(\/inventory[^']*)'/g)];
@@ -15,23 +17,26 @@ function routes() {
     const handler = src.slice(m.index, found[i + 1]?.index ?? src.length);
     return {
       key: `${m[1]} ${m[2].replace(/:(\w+)/g, '{$1}')}`,
-      method: handler.match(/store\.(\w+)\(/)?.[1],
+      method: handler.match(/(?:store|transfers)\.(\w+)\(/)?.[1],
     };
   });
 }
 
-/** InventoryStore method name -> the `status code` pairs it can throw. */
+/** Store method name -> the `status code` pairs it can throw. Each file's notFound() names its own 404 code. */
 function errorsByMethod() {
-  const src = storeJs();
-  const starts = [...src.matchAll(/^ {2}async (\w+)\(/gm)];
   const out = {};
-  for (const [i, m] of starts.entries()) {
-    const body = src.slice(m.index, starts[i + 1]?.index ?? src.length);
-    const errors = new Set();
-    if (body.includes('bad(')) errors.add('400 bad_request');
-    if (body.includes('notFound(') || body.includes('lockHold(')) errors.add('404 hold_not_found');
-    for (const e of body.matchAll(/new InventoryError\((\d{3}), '(\w+)'/g)) errors.add(`${e[1]} ${e[2]}`);
-    out[m[1]] = errors;
+  for (const src of sources()) {
+    const notFoundCode = src.match(/const notFound = .*new InventoryError\(404, '(\w+)'/)?.[1];
+    const starts = [...src.matchAll(/^ {2}async (\w+)\(/gm)];
+    for (const [i, m] of starts.entries()) {
+      const body = src.slice(m.index, starts[i + 1]?.index ?? src.length);
+      const errors = new Set();
+      if (body.includes('bad(')) errors.add('400 bad_request');
+      if (body.includes('notFound(')) errors.add(`404 ${notFoundCode}`);
+      if (body.includes('lockHold(')) errors.add('404 hold_not_found');
+      for (const e of body.matchAll(/new InventoryError\((\d{3}), '(\w+)'/g)) errors.add(`${e[1]} ${e[2]}`);
+      out[m[1]] = errors;
+    }
   }
   return out;
 }
@@ -54,7 +59,7 @@ test('every error an inventory route can answer is documented on that route, and
   const thrown = errorsByMethod();
   const ops = Object.fromEntries(operations().map((o) => [o.key, o.op]));
   for (const { key, method } of routes()) {
-    assert.ok(thrown[method], `${key}: handler calls store.${method}, which store.js does not define`);
+    assert.ok(thrown[method], `${key}: handler calls ${method}(), which neither store.js nor transfers.js defines`);
     // The handler's catch-all answers 500 internal_error for anything that is not an InventoryError.
     const expected = new Set([...thrown[method], '500 internal_error']);
     assert.deepEqual([...documentedErrors(ops[key])].sort(), [...expected].sort(), key);

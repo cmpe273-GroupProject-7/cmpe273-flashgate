@@ -51,6 +51,24 @@ export function stubBooking({ delayMs = 0 } = {}) {
     calls.push({ path: req.path, headers: req.headers });
     res.json({ holdId: req.params.holdId, status: 'HELD' });
   });
+  app.get('/bookings/:holdId/tickets', (req, res) => {
+    calls.push({ path: req.path, headers: req.headers });
+    res.json({ holdId: req.params.holdId, periodSeconds: 15, tickets: [{ ticketId: '1', seatLabel: 'GA-1', code: 'FG1.1.1.AAAAAAAAAAAAAAAA' }] });
+  });
+  app.post('/bookings/check-in', (req, res) => {
+    calls.push({ path: req.path, headers: req.headers, body: req.body });
+    if (req.headers['x-door-key'] !== 'door-key') return res.status(401).json({ error: 'invalid_door_key' });
+    res.json({ valid: true, ticketId: '1' });
+  });
+  app.get('/tickets', (req, res) => {
+    calls.push({ path: req.path, headers: req.headers });
+    res.json({ periodSeconds: 15, tickets: [{ ticketId: '1', seatLabel: 'GA-1', code: 'FG1.1.1.AAAAAAAAAAAAAAAA', received: true }] });
+  });
+  app.post('/tickets/:ticketId/transfer', (req, res) => {
+    calls.push({ path: req.path, headers: req.headers, body: req.body });
+    if (req.params.ticketId === 'missing') return res.status(404).json({ error: 'ticket_not_found' });
+    res.json({ ticketId: req.params.ticketId, ownerId: req.body.toUserId, transfers: 1, transfersLeft: 1 });
+  });
   return { calls, ...listen(app) };
 }
 

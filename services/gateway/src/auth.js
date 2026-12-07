@@ -16,7 +16,7 @@ export const LIMITS = Object.freeze({
   perIpPer10Min: 20,
 });
 
-const EMAIL = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
+export const EMAIL = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/; // also checks a ticket transfer's recipient (#145)
 
 /** Hex SHA-256 of the lowercased email: the `<emailHash>` in the auth Redis keys. */
 export function emailHash(email) {

@@ -10,6 +10,7 @@ const { app, expirer } = buildApp({
   holdTtlSeconds: Number(env('HOLD_TTL_SECONDS', '300')),
   expiryIntervalMs: Number(env('EXPIRY_INTERVAL_MS', '1000')),
   expiryBatchSize: Number(env('EXPIRY_BATCH_SIZE', '100')),
+  transferLimit: Number(env('TICKET_TRANSFER_LIMIT', '2')), // face-value transfers per ticket (#145)
 });
 
 expirer.start();

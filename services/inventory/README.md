@@ -40,6 +40,21 @@ it. `PAYMENT_PENDING` holds are never expired here: the saga releases them on `p
 Admission's lease is released by the saga (`POST /admission/release`) once the booking is confirmed or released,
 using the queue token that `booking-created` carries (#117); inventory does not need it.
 
+## Face-value transfer (#145)
+`POST /inventory/tickets/{ticketId}/transfer` `{ fromUserId, toUserId, priceCents? }` (`src/transfers.js`) gives a
+sold ticket to another user. Booking sends the signed-in owner as `fromUserId`. One transaction locks the ticket
+(`FOR UPDATE OF t`) and checks, in order: the caller holds it (`tickets.owner_id`, or the buyer while that is NULL;
+otherwise `404 ticket_not_found`), it is `SOLD` in a `CONFIRMED` booking (`409 ticket_not_transferable`), not scanned
+at the door (`409 ticket_already_used`), under the limit (`TICKET_TRANSFER_LIMIT`, default 2: `409
+transfer_limit_reached`) and priced at or below face value (`422 above_face_value`). Then it sets `owner_id`, adds one
+to `transfers` (part of every ticket code, so the previous owner's codes stop working) and writes a
+`ticket_transfers` audit row (from, to, face value, price, time). FlashGate moves no money for a transfer: `priceCents`
+is what the two people agreed (default 0), recorded, and capped twice (here and by a `CHECK` in the table).
+
+Two transfers of one ticket at once: the row lock lets one win and the other sees the new owner (`404`). A retry of a
+transfer that went through (same from, to and price) answers the same `200`. `inventory_ticket_transfers_total{outcome}`
+counts `transferred`, `replayed` and each error; the DB `operation` label is `transfer_txn`.
+
 ## API (internal: booking and saga call it; not routed through the gateway)
 The full contract is `contracts/openapi/inventory.yaml`; `infra/test/inventory-contract.test.js` fails if a route,
 error code or limit here changes without it.
@@ -47,6 +62,7 @@ error code or limit here changes without it.
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
 | POST | `/inventory/holds` | `{ eventId, userId, quantity (1-4), holdId (uuid), ttlSeconds?, idempotencyKey? }` | `201` new hold, `200` same `holdId` replayed | `400 bad_request`, `404 event_not_found`, `409 sold_out`, `409 idempotency_key_conflict` |
+| POST | `/inventory/tickets/{ticketId}/transfer` | `{ fromUserId, toUserId, priceCents? }` | `200` (also for a retry) | `400 bad_request`, `404 ticket_not_found`, `409 ticket_not_transferable`, `409 ticket_already_used`, `409 transfer_limit_reached`, `422 above_face_value`, `422 same_owner` |
 | GET | `/inventory/holds/{holdId}` | | `200` | `400 bad_request`, `404 hold_not_found` |
 | POST | `/inventory/holds/{holdId}/confirm` | `{ paymentId? }` | `200` (idempotent) | `400 bad_request`, `404 hold_not_found`, `409 hold_not_active` (released/expired), `409 hold_expired` |
 | POST | `/inventory/holds/{holdId}/release` | `{ reason?: PAYMENT_FAILED \| PAYMENT_TIMEOUT \| EXPIRED \| CANCELLED }` | `200` (idempotent) | `400 bad_request`, `404 hold_not_found`, `409 hold_confirmed` |

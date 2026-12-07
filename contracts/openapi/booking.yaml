@@ -75,5 +75,142 @@ paths:
                 properties: { holdId: { type: string }, status: { type: string, enum: [HELD, PAYMENT_PENDING, CONFIRMED, RELEASED, EXPIRED] } }
         '401': { description: 'no session with AUTH_REQUIRED (sign_in_required)' }
         '404': { description: "hold not found, or another signed-in user's hold" }
+  /bookings/{holdId}/tickets:
+    get:
+      summary: Rotating ticket codes for a confirmed booking (#145)
+      description: >-
+        Needs a session cookie, even without AUTH_REQUIRED: only the buyer gets the codes. Each ticket they still hold
+        has a code FG1.<ticketId>.<window>.<mac>, an HMAC of the ticket, its sale, its transfer count and the current
+        15-second window (packages/common/src/tickets.js), so it changes every periodSeconds and a screenshot goes
+        stale; show it as a QR code and ask again at validUntil. Tickets the buyer has transferred are listed under
+        transferred, without a code. Sent with Cache-Control: no-store.
+      parameters: [{ name: holdId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  holdId: { type: string }
+                  eventId: { type: string }
+                  periodSeconds: { type: integer, example: 15 }
+                  validUntil: { type: string, format: date-time, description: 'when these codes rotate; ask again then' }
+                  tickets: { type: array, items: { $ref: '#/components/schemas/TicketCode' } }
+                  transferred:
+                    type: array
+                    items: { type: object, properties: { ticketId: { type: string }, seatLabel: { type: string } } }
+        '401': { description: 'no session (sign_in_required)' }
+        '404': { description: "hold not found, or another user's hold (hold_not_found)" }
+        '409': { description: 'the booking is not CONFIRMED yet, or was released (booking_not_confirmed)' }
+  /bookings/check-in:
+    post:
+      summary: Check a scanned ticket code at the door (#145)
+      description: >-
+        For the door scanner, which proves itself with X-Door-Key (DOOR_SCANNER_KEY in booking's env; unset turns this
+        off). A well-formed request is always 200: valid says whether to let the person in. A code is accepted in its
+        own 15-second window and the ones either side. Single entry: the first valid scan sets the ticket's
+        checkedInAt, and every later scan of that ticket is already_used.
+      parameters:
+        - { name: X-Door-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [code], properties: { code: { type: string, maxLength: 200 } } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid]
+                properties:
+                  valid: { type: boolean }
+                  reason:
+                    type: string
+                    enum: [malformed, invalid, expired, transferred, not_sold, already_used]
+                    description: >-
+                      when valid is false: not a FlashGate code / forged or edited / an old screenshot / from before
+                      the ticket was transferred / not part of a confirmed booking / already got someone in
+                  ticketId: { type: string }
+                  eventId: { type: string }
+                  seatLabel: { type: string }
+                  holdId: { type: string }
+                  checkedInAt: { type: string, format: date-time, description: 'valid: now; already_used: the first scan' }
+        '400': { description: 'code missing or longer than 200 characters (bad_request)' }
+        '401': { description: 'X-Door-Key missing or wrong (invalid_door_key)' }
+        '503': { description: 'DOOR_SCANNER_KEY is not set, so the door check is off (check_in_disabled)' }
+  /bookings/tickets:
+    get:
+      summary: My tickets, bought or received (#145)
+      description: >-
+        Needs a session cookie. Every sold ticket in a confirmed booking that the signed-in user holds, including ones
+        transferred to them (received: true), each with its current rotating code. Booking serves it as GET /tickets.
+        Sent with Cache-Control: no-store.
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  periodSeconds: { type: integer, example: 15 }
+                  validUntil: { type: string, format: date-time }
+                  tickets:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/TicketCode'
+                        - type: object
+                          properties:
+                            holdId: { type: string }
+                            eventId: { type: string }
+                            eventName: { type: string }
+                            venue: { type: string }
+                            startsAt: { type: string, format: date-time }
+                            received: { type: boolean, description: 'true if someone transferred it to this user' }
+        '401': { description: 'no session (sign_in_required)' }
+  /bookings/tickets/{ticketId}/transfer:
+    post:
+      summary: Give a ticket to another person at face value or less (#145)
+      description: >-
+        Needs a session cookie. The recipient is named by email; the gateway turns it into their user id (they see the
+        ticket under My tickets once they sign in with that address) and booking passes the request to inventory
+        (POST /inventory/tickets/{ticketId}/transfer), which checks ownership, the per-ticket limit
+        (TICKET_TRANSFER_LIMIT, default 2) and the price, and writes an audit row. Every code the giver had stops
+        working at once. FlashGate moves no money: priceCents is what the two people agreed (default 0, a gift),
+        recorded and capped at the ticket's face value. A retry of a transfer that went through returns the same 200.
+      parameters: [{ name: ticketId, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [toEmail]
+              properties:
+                toEmail: { type: string, format: email }
+                priceCents: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Transferred (the inventory answer)
+          content: { application/json: { schema: { $ref: './inventory.yaml#/components/schemas/Transfer' } } }
+        '400': { description: 'toEmail is not an email address, or priceCents is not a whole number >= 0 (bad_request)' }
+        '401': { description: 'no session (sign_in_required)' }
+        '404': { description: "no such ticket, or not the caller's (ticket_not_found)" }
+        '409': { description: 'not sold in a confirmed booking (ticket_not_transferable), already scanned (ticket_already_used), or out of transfers (transfer_limit_reached)' }
+        '422': { description: 'priceCents above face value (above_face_value), or the caller already holds it (same_owner)' }
+        '503': { description: 'inventory unreachable (inventory_unavailable)' }
+components:
+  schemas:
+    TicketCode:
+      type: object
+      properties:
+        ticketId: { type: string }
+        seatLabel: { type: string }
+        code: { type: string, example: FG1.42.118042353.Xr2pQ9vLmK0aTbYc }
+        transfersLeft: { type: integer, description: 'transfers still allowed (0 once used at the door)' }
+        checkedInAt: { type: string, format: date-time, nullable: true, description: 'when it got someone in, or null' }
 # Internal (booking and saga -> inventory: hold, confirm, release), not exposed through the gateway:
 # contracts/openapi/inventory.yaml.
