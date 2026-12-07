@@ -1744,3 +1744,240 @@ button:active:not(:disabled) {
     flex-direction: column;
   }
 }
+
+/* ---------- Tickets: rotating entry codes and transfer (#145) ---------- */
+/* Signed in, the header also has a My tickets button. Below 860px the email text goes (the avatar keeps it as a
+   tooltip), below 760px the buttons use their short labels, and below 480px the logo stands without its name, so the
+   nav never pushes the page sideways. */
+.header-nav,
+.user-chip {
+  min-width: 0;
+}
+
+@media (max-width: 860px) {
+  .user-email {
+    display: none;
+  }
+
+  .user-chip {
+    padding: var(--space-1);
+  }
+}
+
+@media (max-width: 760px) {
+  .nav-long {
+    display: none;
+  }
+
+  .nav-short {
+    display: inline;
+  }
+}
+
+@media (max-width: 480px) {
+  .header-inner:has(.user-chip) .brand-button > span {
+    display: none;
+  }
+}
+
+.tickets-page {
+  padding-top: var(--space-8);
+  padding-bottom: var(--space-8);
+}
+
+.tickets {
+  margin-top: var(--space-6);
+  text-align: left;
+}
+
+.tickets-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+.tickets-head h3 {
+  margin: 0 0 var(--space-1);
+  font-size: 20px;
+}
+
+.tickets-head p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.notice-success {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-4) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--success-soft);
+  color: var(--success-text);
+  font-size: 14px;
+}
+
+.ticket-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+  gap: var(--space-4);
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ticket-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.ticket-card .hint {
+  margin: 0;
+}
+
+.ticket-event {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: center;
+}
+
+.ticket-event .muted {
+  font-size: 13px;
+}
+
+.ticket-qr-wrap {
+  position: relative;
+  line-height: 0;
+}
+
+.ticket-qr {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+}
+
+.ticket-card.is-used .ticket-qr {
+  opacity: 0.18;
+}
+
+.ticket-used {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--success-text);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-shadow: 0 0 4px #fff, 0 0 8px #fff;
+}
+
+.ticket-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ticket-seat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.code-timer {
+  width: 100%;
+  max-width: 216px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+}
+
+.code-timer span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 1s linear;
+}
+
+.ticket-transfer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: var(--space-1);
+}
+
+.transfer-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  margin-top: var(--space-1);
+  text-align: left;
+}
+
+.transfer-form label {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.transfer-form input {
+  width: 100%;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.transfer-form input:focus {
+  border-color: var(--primary);
+}
+
+.ticket-card .transfer-hint {
+  display: block;
+  text-align: left;
+  font-size: 12px;
+}
+
+.transfer-form .error-message {
+  margin: 0;
+}
+
+.transfer-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.transfer-actions button {
+  flex: 1;
+}
+
+@media (max-width: 640px) {
+  .tickets-page {
+    padding-top: var(--space-5);
+  }
+
+  .ticket-grid {
+    grid-template-columns: 1fr;
+  }
+}

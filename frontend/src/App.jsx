@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { getAvailability, getEvents, getMe, joinQueue, logout } from './api'
+import { getAvailability, getEvents, getMe, getMyTickets, joinQueue, logout } from './api'
 import WaitingRoom from './WaitingRoom'
 import Checkout from './Checkout'
 import BookingResult from './BookingResult'
 import SignIn from './SignIn'
 import SeatMap from './SeatMap'
+import TicketList from './Tickets'
 import { formatEventDate, formatPrice } from './format'
 import { Icon, Logo, Spinner } from './ui'
 import './App.css'
@@ -289,6 +290,11 @@ export default function App() {
     setPage('home')
   }
 
+  function handleMyTickets() {
+    setPage('tickets')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
   function handleSelectEvent(id) {
     setEventId(id)
     setJoinError('')
@@ -318,6 +324,12 @@ export default function App() {
               <button type="button" className="nav-button" onClick={handleBrowseEvents}>
                 <span className="nav-long">Browse events</span>
                 <span className="nav-short">Events</span>
+              </button>
+            )}
+            {user && !inFlow && (
+              <button type="button" className="nav-button" onClick={handleMyTickets} aria-pressed={page === 'tickets'}>
+                <span className="nav-long">My tickets</span>
+                <span className="nav-short">Tickets</span>
               </button>
             )}
             {user && (
@@ -376,6 +388,22 @@ export default function App() {
               eventName={events.find((event) => String(event.eventId ?? event.id) === pendingEventId)?.name}
               onSignedIn={handleSignedIn}
               onCancel={handleCancelSignIn}
+            />
+          </div>
+        ) : page === 'tickets' && user ? (
+          <div className="container tickets-page">
+            <div className="section-head">
+              <div>
+                <p className="eyebrow">Signed in as {user.email}</p>
+                <h1>My tickets</h1>
+              </div>
+              <p className="section-sub">Tickets you bought or were sent, with a live entry code for each.</p>
+            </div>
+            <TicketList
+              load={getMyTickets}
+              title={null}
+              showEvent
+              emptyText="You have no tickets yet. Tickets you buy, or that someone sends to this email, show up here."
             />
           </div>
         ) : page === 'home' ? (
