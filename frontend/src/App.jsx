@@ -10,6 +10,7 @@ import SeatMap from './SeatMap'
 import Profile from './Profile'
 import Admin from './Admin'
 import { formatEventDate, formatPrice } from './format'
+import { hashFor, pageFromHash } from './navigation'
 import { Icon, Logo, Spinner } from './ui'
 import './App.css'
 
@@ -123,6 +124,17 @@ function EventCard({ event, selected, onSelect }) {
   )
 }
 
+// "Back" above the Profile and Admin pages (#173); the Events page has the same button inside its own container.
+function PageBack({ onClick }) {
+  return (
+    <div className="container page-back-row">
+      <button type="button" className="ghost-button page-back" onClick={onClick}>
+        <Icon name="arrowLeft" size={16} /> Back
+      </button>
+    </div>
+  )
+}
+
 function EventSkeletons() {
   return [0, 1, 2].map((key) => (
     <div key={key} className="event-card event-card-skeleton" aria-hidden="true">
@@ -173,7 +185,8 @@ const STEPS = [
 
 export default function App() {
   const [events, setEvents] = useState([])
-  const [page, setPage] = useState('home')
+  // The page comes from the address, so a refresh on #/events stays on Events (#173).
+  const [page, setPage] = useState(() => pageFromHash(window.location.hash))
   const [loading, setLoading] = useState(true)
   const [eventsError, setEventsError] = useState('')
   const [eventId, setEventId] = useState('')
@@ -190,6 +203,19 @@ export default function App() {
   const [joinError, setJoinError] = useState('')
   const joinRef = useRef(null)
   const totalSeatsLeft = useTotalSeatsLeft(events)
+
+  // Browser Back and Forward between pages (#173). Each page change the app makes is a history entry with a
+  // depth, so the on-page Back link knows whether there is an earlier FlashGate page to return to.
+  useEffect(() => {
+    if (!window.history.state?.flashgate) {
+      window.history.replaceState({ flashgate: true, depth: 0 }, '')
+    }
+    function handlePopState() {
+      setPage(pageFromHash(window.location.hash))
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -296,6 +322,25 @@ export default function App() {
     setOpenBooking(null)
   }
 
+  // Show a page and add it to the browser history, unless the address already shows it.
+  function goTo(next) {
+    if (pageFromHash(window.location.hash) !== next) {
+      const depth = (window.history.state?.depth ?? 0) + 1
+      window.history.pushState({ flashgate: true, depth }, '', hashFor(next))
+    }
+    setPage(next)
+  }
+
+  // The on-page Back link: the previous FlashGate page, or home when the app was opened right here.
+  function handlePageBack() {
+    if ((window.history.state?.depth ?? 0) > 0) {
+      window.history.back()
+    } else {
+      goTo('home')
+    }
+    window.scrollTo({ top: 0 })
+  }
+
   function handleBackToEvents() {
     setQueueToken('')
     setAdmissionToken('')
@@ -303,29 +348,29 @@ export default function App() {
     setOpenBooking(null)
     setResumeHold(null)
     setRejoinNote('')
-    setPage('events')
+    goTo('events')
   }
 
   function handleBrowseEvents() {
-    setPage('events')
+    goTo('events')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   // The email chip opens the profile page with the user's past bookings (#168).
   function handleOpenProfile() {
-    setPage('profile')
+    goTo('profile')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   // The session ran out while on the profile page: show the signed-out header and the events.
   function handleSessionEnded() {
     setUser(null)
-    setPage('events')
+    goTo('events')
   }
 
   // Admin page (#169), linked in the header only for admins.
   function handleOpenAdmin() {
-    setPage('admin')
+    goTo('admin')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -335,7 +380,7 @@ export default function App() {
   }
 
   function handleGoHome() {
-    setPage('home')
+    goTo('home')
   }
 
   function handleSelectEvent(id) {
@@ -452,9 +497,15 @@ export default function App() {
             />
           </div>
         ) : page === 'admin' && user ? (
-          <Admin user={user} onCreated={handleEventCreated} onBrowseEvents={handleBrowseEvents} />
+          <>
+            <PageBack onClick={handlePageBack} />
+            <Admin user={user} onCreated={handleEventCreated} onBrowseEvents={handleBrowseEvents} />
+          </>
         ) : page === 'profile' && user ? (
-          <Profile user={user} onBrowseEvents={handleBrowseEvents} onSignedOut={handleSessionEnded} />
+          <>
+            <PageBack onClick={handlePageBack} />
+            <Profile user={user} onBrowseEvents={handleBrowseEvents} onSignedOut={handleSessionEnded} />
+          </>
         ) : page === 'home' ? (
           <>
             <section className="hero">
@@ -551,6 +602,10 @@ export default function App() {
           </>
         ) : (
           <div className="container events-page">
+            <button type="button" className="ghost-button page-back" onClick={handlePageBack}>
+              <Icon name="arrowLeft" size={16} /> Back
+            </button>
+
             <section className="events-section" aria-labelledby="events-title">
               <div className="section-head">
                 <div>
