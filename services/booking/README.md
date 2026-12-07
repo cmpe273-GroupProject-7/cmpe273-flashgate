@@ -41,13 +41,33 @@ unique keys (UUIDs).
 | `POST /bookings/{holdId}/pay` | `202` (also for a same-key retry) | `400 bad_request`, `404 hold_not_found`, `409 hold_not_payable` / `hold_expired` |
 | `GET /bookings/{holdId}` | `200` | `404 hold_not_found` |
 
+## Tickets and the door check (#145)
+`GET /bookings/{holdId}/tickets` (the gateway requires a session and sends `X-User-Id`) returns the owner's sold
+tickets for a `CONFIRMED` booking, each with a rotating code, plus `validUntil` (when to ask again) and
+`periodSeconds` (15). The code is `FG1.<ticketId>.<window>.<mac>`: `window` is the Unix time divided by 15 and `mac`
+is the first 96 bits (16 base64url characters) of `HMAC-SHA256(TICKET_CODE_SECRET, "flashgate-ticket:v1:<ticketId>:<window>")`.
+So the QR code changes every 15 s and a screenshot stops working. Only booking holds the secret.
+
+`POST /bookings/check-in` `{ code }` is for the door scanner, which sends `X-Door-Key` (`DOOR_SCANNER_KEY`; unset ->
+`503 check_in_disabled`, wrong -> `401 invalid_door_key`). It answers `200 { valid: true, ticketId, eventId,
+seatLabel, holdId }`, or `200 { valid: false, reason }` with `malformed`, `invalid` (forged or edited), `expired`
+(older than the previous window) or `not_sold` (no longer part of a confirmed booking). A code works in its own window
+and the next one, so 15-30 s after it was issued. It does not mark the ticket as used; single entry is follow-up
+work. DB `operation` labels: `get_tickets`, `check_in`; `booking_requests_total{action="check_in"}` counts each outcome.
+
+| Endpoint | Success | Errors |
+|---|---|---|
+| `GET /bookings/{holdId}/tickets` | `200` | `401 sign_in_required`, `404 hold_not_found`, `409 booking_not_confirmed` |
+| `POST /bookings/check-in` | `200` (`valid` true or false) | `400 bad_request`, `401 invalid_door_key`, `503 check_in_disabled` |
+
 ## Metrics
 `db_query_duration_seconds`, `db_query_errors_total`, `db_inflight_queries` (`contracts/metrics.md`) with
 `operation` = `reserve_txn`, `pay_txn`, `get_booking`; sold out, conflicts and other business outcomes are not DB
 errors. `booking_requests_total{action,outcome}` counts reserve/pay results (`created`, `replayed`, `sold_out`, ...).
 
 Env: `PORT` (3004), `DATABASE_URL`, `REDIS_URL`, `INVENTORY_URL` (`http://localhost:3005`; compose sets
-`http://inventory:3005`), `HOLD_TTL_SECONDS` (300), `INVENTORY_TIMEOUT_MS` (3000), `IDEMPOTENCY_TTL_SECONDS` (86400).
+`http://inventory:3005`), `HOLD_TTL_SECONDS` (300), `INVENTORY_TIMEOUT_MS` (3000), `IDEMPOTENCY_TTL_SECONDS` (86400),
+`TICKET_CODE_SECRET` (dev default; the AWS deploy generates one per host), `DOOR_SCANNER_KEY` (unset: door check off).
 
 ## Run / test
 ```bash

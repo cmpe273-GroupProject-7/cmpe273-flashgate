@@ -24,6 +24,11 @@ fi
 if ! grep -q '^SESSION_SECRET=.' "$ENV_FILE"; then
   echo "SESSION_SECRET=$(openssl rand -hex 32)" >> "$ENV_FILE"
 fi
+# Rotating ticket codes (#145): booking signs them with this. Kept across deploys, so codes stay checkable.
+# DOOR_SCANNER_KEY (the door check) is opt-in: add it to the .env by hand when a scanner needs it.
+if ! grep -q '^TICKET_CODE_SECRET=.' "$ENV_FILE"; then
+  echo "TICKET_CODE_SECRET=$(openssl rand -hex 32)" >> "$ENV_FILE"
+fi
 
 # Public address: CUSTOM_DOMAIN from .env if set (its DNS must point at the Elastic IP), else <ip>.sslip.io.
 CUSTOM_DOMAIN=$(sed -n 's/^CUSTOM_DOMAIN=//p' "$ENV_FILE")

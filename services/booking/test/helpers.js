@@ -79,9 +79,11 @@ export function listen(app) {
 }
 
 /** A real inventory service plus booking pointed at it. `inventoryUrl` overrides it (e.g. a dead port). */
-export function startStack({ pool, redis }, { inventoryUrl, holdTtlSeconds = 300 } = {}) {
+export function startStack({ pool, redis }, { inventoryUrl, holdTtlSeconds = 300, ticketCodeSecret, doorScannerKey } = {}) {
   const inventory = listen(buildInventory({ pool }).app);
-  const booking = listen(buildApp({ pool, redis, inventoryUrl: inventoryUrl ?? inventory.base, holdTtlSeconds, inventoryTimeoutMs: 2000 }).app);
+  const booking = listen(buildApp({
+    pool, redis, inventoryUrl: inventoryUrl ?? inventory.base, holdTtlSeconds, inventoryTimeoutMs: 2000, ticketCodeSecret, doorScannerKey,
+  }).app);
   return {
     inventory,
     booking,

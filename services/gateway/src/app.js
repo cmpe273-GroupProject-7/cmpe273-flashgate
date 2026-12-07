@@ -176,5 +176,19 @@ export function buildApp({
     await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}`, user);
   }));
 
+  // Rotating ticket codes (#145). Always needs a session, even without AUTH_REQUIRED: only the owner gets the codes.
+  app.get('/bookings/:holdId/tickets', handle(async (req, res) => {
+    const session = sessionOf(req);
+    if (!session) throw new GatewayError(401, 'sign_in_required', 'sign in to see your tickets');
+    res.set('Cache-Control', 'no-store');
+    await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}/tickets`, { 'X-User-Id': session.sub });
+  }));
+
+  // Door check (#145): no session; the scanner's X-Door-Key goes to booking, which holds the key and checks it.
+  app.post('/bookings/check-in', handle(async (req, res) => {
+    const doorKey = req.get('X-Door-Key');
+    await forward(req, res, '/bookings/check-in', doorKey ? { 'X-Door-Key': doorKey } : {});
+  }));
+
   return { app, guard, auth };
 }

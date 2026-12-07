@@ -75,5 +75,67 @@ paths:
                 properties: { holdId: { type: string }, status: { type: string, enum: [HELD, PAYMENT_PENDING, CONFIRMED, RELEASED, EXPIRED] } }
         '401': { description: 'no session with AUTH_REQUIRED (sign_in_required)' }
         '404': { description: "hold not found, or another signed-in user's hold" }
+  /bookings/{holdId}/tickets:
+    get:
+      summary: Rotating ticket codes for a confirmed booking (#145)
+      description: >-
+        Needs a session cookie, even without AUTH_REQUIRED: only the hold's owner gets the codes. Each sold ticket's
+        code is FG1.<ticketId>.<window>.<mac>, an HMAC of the ticket id and the current 15-second window, so it
+        changes every periodSeconds and a screenshot goes stale; show it as a QR code and ask again at validUntil.
+        Sent with Cache-Control: no-store.
+      parameters: [{ name: holdId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  holdId: { type: string }
+                  eventId: { type: string }
+                  periodSeconds: { type: integer, example: 15 }
+                  validUntil: { type: string, format: date-time, description: 'when these codes rotate; ask again then' }
+                  tickets:
+                    type: array
+                    items:
+                      type: object
+                      properties: { ticketId: { type: string }, seatLabel: { type: string }, code: { type: string, example: FG1.42.118042353.Xr2pQ9vLmK0aTbYc } }
+        '401': { description: 'no session (sign_in_required)' }
+        '404': { description: "hold not found, or another user's hold (hold_not_found)" }
+        '409': { description: 'the booking is not CONFIRMED yet, or was released (booking_not_confirmed)' }
+  /bookings/check-in:
+    post:
+      summary: Check a scanned ticket code at the door (#145)
+      description: >-
+        For the door scanner, which proves itself with X-Door-Key (DOOR_SCANNER_KEY in booking's env; unset turns this
+        off). A well-formed request is always 200: valid says whether to let the person in. A code is accepted in its
+        own 15-second window and the next one. Stateless: it does not mark the ticket as used.
+      parameters:
+        - { name: X-Door-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [code], properties: { code: { type: string, maxLength: 200 } } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid]
+                properties:
+                  valid: { type: boolean }
+                  reason:
+                    type: string
+                    enum: [malformed, invalid, expired, not_sold]
+                    description: 'when valid is false: not a FlashGate code / forged or edited / an old screenshot / not part of a confirmed booking'
+                  ticketId: { type: string }
+                  eventId: { type: string }
+                  seatLabel: { type: string }
+                  holdId: { type: string }
+        '400': { description: 'code missing or longer than 200 characters (bad_request)' }
+        '401': { description: 'X-Door-Key missing or wrong (invalid_door_key)' }
+        '503': { description: 'DOOR_SCANNER_KEY is not set, so the door check is off (check_in_disabled)' }
 # Internal (booking and saga -> inventory: hold, confirm, release), not exposed through the gateway:
 # contracts/openapi/inventory.yaml.

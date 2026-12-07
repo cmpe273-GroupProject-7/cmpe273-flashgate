@@ -61,6 +61,10 @@ curl -si -XPOST localhost:8080/auth/verify -H 'Content-Type: application/json' -
 `npm run check:signin` (stack started with `AUTH_DEV_CODES=true`) runs it end to end through the proxy: sign in,
 join, get admitted, reserve, and another signed-in user can neither use the token (`403`) nor see the hold (`404`).
 
+Tickets (#145): `GET /bookings/{holdId}/tickets` always needs a session, even without `AUTH_REQUIRED`
+(`401 sign_in_required`), and goes to booking with the session's `X-User-Id`, `Cache-Control: no-store`.
+`POST /bookings/check-in` needs no session: the door scanner's `X-Door-Key` is passed to booking, which checks it.
+
 ## Metrics
 `gateway_admission_checks_total{outcome}`: `admitted`, `retry`, `invalid_token`, `token_expired`, `bad_request`,
 `wrong_user_or_event`, `token_already_used`, `sign_in_required`. `gateway_upstream_errors_total{reason}`:

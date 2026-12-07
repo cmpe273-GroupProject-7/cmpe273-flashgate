@@ -51,6 +51,15 @@ export function stubBooking({ delayMs = 0 } = {}) {
     calls.push({ path: req.path, headers: req.headers });
     res.json({ holdId: req.params.holdId, status: 'HELD' });
   });
+  app.get('/bookings/:holdId/tickets', (req, res) => {
+    calls.push({ path: req.path, headers: req.headers });
+    res.json({ holdId: req.params.holdId, periodSeconds: 15, tickets: [{ ticketId: '1', seatLabel: 'GA-1', code: 'FG1.1.1.AAAAAAAAAAAAAAAA' }] });
+  });
+  app.post('/bookings/check-in', (req, res) => {
+    calls.push({ path: req.path, headers: req.headers, body: req.body });
+    if (req.headers['x-door-key'] !== 'door-key') return res.status(401).json({ error: 'invalid_door_key' });
+    res.json({ valid: true, ticketId: '1' });
+  });
   return { calls, ...listen(app) };
 }
 
