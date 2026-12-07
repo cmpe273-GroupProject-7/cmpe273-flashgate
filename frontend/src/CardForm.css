@@ -1,0 +1,34 @@
+.card-form { display: flex; flex-direction: column; gap: var(--space-4); margin-bottom: var(--space-4); }
+
+.card-preview {
+  aspect-ratio: 1.586;
+  max-width: 340px;
+  width: 100%;
+  margin: 0 auto;
+  border-radius: 16px;
+  padding: 20px 22px;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: linear-gradient(135deg, #334155, #0f172a);
+  box-shadow: var(--shadow-lg);
+  transition: background 0.3s;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.card-preview.visa { background: var(--gradient); }
+.card-preview.mastercard { background: linear-gradient(135deg, #f97316, #b91c1c); }
+.card-preview.amex { background: linear-gradient(135deg, #0ea5e9, #155e75); }
+.card-preview.discover { background: linear-gradient(135deg, #f59e0b, #9a3412); }
+.card-preview-top { display: flex; justify-content: space-between; align-items: center; }
+.card-chip { width: 40px; height: 30px; border-radius: 6px; background: linear-gradient(135deg, #fde68a, #d97706); }
+.card-brand { font: 700 17px/1 system-ui, sans-serif; letter-spacing: 0.04em; }
+.card-preview-number { font-size: clamp(16px, 4.6vw, 21px); letter-spacing: 0.08em; }
+.card-preview-bottom { display: flex; justify-content: space-between; font-size: 12.5px; text-transform: uppercase; opacity: 0.9; }
+
+.card-fields { display: flex; flex-direction: column; gap: var(--space-2); }
+.card-fields input { width: 100%; }
+.card-fields input[aria-invalid='true'] { border-color: var(--danger); }
+.card-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.card-row > div { display: flex; flex-direction: column; gap: var(--space-2); }
+.field-error { color: var(--danger-text); font-size: 13px; margin: -2px 0 0; }
