@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { payForBooking, reserveTickets } from './api'
+import { formatPrice, tokenExpiry, useCountdown } from './format'
+import { CountdownPill, Icon, Spinner } from './ui'
 
-export default function Checkout({ eventId, userId, admissionToken, onPaymentStarted, onBack }) {
+export default function Checkout({ eventId, eventName, priceCents, userId, admissionToken, onPaymentStarted, onBack }) {
   const [quantity, setQuantity] = useState(1)
   const [paymentMethod, setPaymentMethod] = useState('tok_visa')
   const [hold, setHold] = useState(null)
@@ -69,12 +71,50 @@ export default function Checkout({ eventId, userId, admissionToken, onPaymentSta
     setQuantity(Number(event.target.value))
   }
 
+  const ticketCount = hold ? (hold.ticketIds?.length ?? quantity) : quantity
+  const total = Number.isFinite(priceCents) ? formatPrice(priceCents * ticketCount) : null
+  const unitPrice = formatPrice(priceCents)
+  const holdExpiresAt = hold?.expiresAt ? new Date(hold.expiresAt).getTime() : null
+  const secondsLeft = useCountdown(hold ? holdExpiresAt : tokenExpiry(admissionToken))
+
   return (
-    <section className="checkout-section">
-      <p className="eyebrow">FLASHGATE CHECKOUT</p>
-      <h2>Complete your booking</h2>
-      <p>Event: {eventId}</p>
-      <p>User: {userId}</p>
+    <section className="checkout-section card">
+      <ol className="stepper" aria-label="Checkout progress">
+        <li className="done"><span><Icon name="check" size={14} /></span>Waiting room</li>
+        <li className={hold ? 'done' : 'current'}><span>{hold ? <Icon name="check" size={14} /> : 2}</span>Reserve</li>
+        <li className={hold ? 'current' : ''}><span>3</span>Pay</li>
+      </ol>
+
+      <div className="checkout-head">
+        <div>
+          <p className="eyebrow">Checkout</p>
+          <h2>{hold ? 'Complete your payment' : 'Choose your tickets'}</h2>
+        </div>
+        <CountdownPill seconds={secondsLeft} label={hold ? 'Hold expires in' : 'Time to reserve'} />
+      </div>
+
+      <div className="order-summary">
+        <div className="summary-row">
+          <span className="muted">Event</span>
+          <strong>{eventName ?? eventId}</strong>
+        </div>
+        <div className="summary-row">
+          <span className="muted">Tickets</span>
+          <span>{ticketCount}{unitPrice ? ` × ${unitPrice}` : ''}</span>
+        </div>
+        {hold && (
+          <div className="summary-row">
+            <span className="muted">Hold ID</span>
+            <code>{hold.holdId}</code>
+          </div>
+        )}
+        {total && (
+          <div className="summary-row summary-total">
+            <span>Total</span>
+            <strong>{total}</strong>
+          </div>
+        )}
+      </div>
 
       {!hold ? (
         <form onSubmit={handleReserve} className="join-form">
@@ -86,36 +126,38 @@ export default function Checkout({ eventId, userId, admissionToken, onPaymentSta
             disabled={busy}
           >
             {[1, 2, 3, 4].map((count) => (
-              <option key={count} value={count}>{count}</option>
+              <option key={count} value={count}>{count} ticket{count === 1 ? '' : 's'}</option>
             ))}
           </select>
 
-          <button type="submit" disabled={busy}>
-            {busy ? 'Reserving...' : 'Reserve tickets'}
+          <button type="submit" className="button-lg button-block" disabled={busy}>
+            {busy ? (<><Spinner /> Reserving...</>) : 'Reserve tickets'}
           </button>
         </form>
       ) : (
         <div className="checkout-details">
-          <p><strong>Reservation created!</strong></p>
-          <p>Hold ID: {hold.holdId}</p>
-          <p>Tickets: {hold.ticketIds?.length ?? quantity}</p>
-          {hold.expiresAt && (
-            <p>Reservation expires: {new Date(hold.expiresAt).toLocaleString()}</p>
-          )}
+          <p className="success-line">
+            <Icon name="check" size={18} /> {ticketCount} seat{ticketCount === 1 ? '' : 's'} held for you
+            {hold.expiresAt && <span className="muted"> until {new Date(hold.expiresAt).toLocaleTimeString()}</span>}
+          </p>
 
           <label htmlFor="payment-method">Payment method</label>
-          <select
-            id="payment-method"
-            value={paymentMethod}
-            onChange={(event) => setPaymentMethod(event.target.value)}
-            disabled={busy}
-          >
-            <option value="tok_visa">Test Visa payment</option>
-          </select>
+          <div className="select-with-icon">
+            <Icon name="card" size={18} />
+            <select
+              id="payment-method"
+              value={paymentMethod}
+              onChange={(event) => setPaymentMethod(event.target.value)}
+              disabled={busy}
+            >
+              <option value="tok_visa">Test Visa payment</option>
+            </select>
+          </div>
 
-          <button type="button" onClick={handlePay} disabled={busy}>
-            {busy ? 'Starting payment...' : 'Pay now'}
+          <button type="button" className="button-lg button-block" onClick={handlePay} disabled={busy}>
+            {busy ? (<><Spinner /> Starting payment...</>) : (<>Pay {total ?? 'now'}</>)}
           </button>
+          <p className="hint"><Icon name="shield" size={14} /> Test mode: no real card is charged.</p>
         </div>
       )}
 
@@ -123,11 +165,11 @@ export default function Checkout({ eventId, userId, admissionToken, onPaymentSta
 
       <button
         type="button"
-        className="secondary-button"
+        className="ghost-button back-button"
         onClick={onBack}
         disabled={busy}
       >
-        Back to events
+        <Icon name="arrowLeft" size={16} /> Back to events
       </button>
     </section>
   )
