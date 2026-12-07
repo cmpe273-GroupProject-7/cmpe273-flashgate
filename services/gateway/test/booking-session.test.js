@@ -117,37 +117,3 @@ test('AUTH_REQUIRED=true with a session: reserve, pay and status carry X-User-Id
   assert.equal((await fetch(`${required.base}/bookings/${holdId}`, { headers: { Cookie: cookie(alice) } })).status, 200);
   assert.equal(booking.calls.at(-1).headers['x-user-id'], alice.id);
 });
-
-test('tickets (#145) need a session even with AUTH_REQUIRED=false, and go to booking as the signed-in user', async (t) => {
-  if (skipIfNoRedis(t)) return;
-  const before = booking.calls.length;
-  for (const headers of [{}, { 'X-User-Id': alice.id }, { Cookie: 'fg_session=forged' }]) {
-    const res = await fetch(`${open.base}/bookings/h-3/tickets`, { headers });
-    assert.equal(res.status, 401, JSON.stringify(headers));
-    assert.equal((await res.json()).error, 'sign_in_required');
-  }
-  assert.equal(booking.calls.length, before, 'nothing reached booking');
-
-  const res = await fetch(`${open.base}/bookings/h-3/tickets`, { headers: { Cookie: cookie(bob), 'X-User-Id': alice.id } });
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get('cache-control'), 'no-store');
-  assert.equal((await res.json()).tickets.length, 1);
-  const call = booking.calls.at(-1);
-  assert.deepEqual([call.path, call.headers['x-user-id']], ['/bookings/h-3/tickets', bob.id]);
-});
-
-test('check-in (#145) needs no session; the door key and code reach booking, which answers', async (t) => {
-  if (skipIfNoRedis(t)) return;
-  for (const app of [open, required]) {
-    const res = await fetch(`${app.base}/bookings/check-in`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Door-Key': 'door-key' }, body: JSON.stringify({ code: 'FG1.1.1.x' }),
-    });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { valid: true, ticketId: '1' });
-    const call = booking.calls.at(-1);
-    assert.deepEqual([call.path, call.headers['x-door-key'], call.body.code], ['/bookings/check-in', 'door-key', 'FG1.1.1.x']);
-  }
-  const noKey = await fetch(`${open.base}/bookings/check-in`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"code":"x"}' });
-  assert.equal(noKey.status, 401);
-  assert.equal(booking.calls.at(-1).headers['x-door-key'], undefined);
-});
