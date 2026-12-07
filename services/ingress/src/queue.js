@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
  *   {evt:E}:owners         hash, queue token -> userId (admission needs it for the token's `sub`)
  *   {evt:E}:admitted       hash, queue token -> admission token (written by admission)
  *   {evt:E}:admit_rate     admission rate in users/second (written by admission, read for ETA)
+ *   admission:used:<jti>   set by the gateway once a pass made a reservation; read here on re-join
  */
 
 const ID_RE = /^[A-Za-z0-9_.@-]{1,64}$/;
@@ -62,6 +63,9 @@ export const keys = {
   admitRate: (e) => `${tag(e)}:admit_rate`,
 };
 
+// Written by the gateway when an admission token makes its reservation (contracts/redis-keys.md).
+export const usedKey = (jti) => `admission:used:${jti}`;
+
 export function isValidId(s) {
   return typeof s === 'string' && ID_RE.test(s);
 }
@@ -75,6 +79,16 @@ export function admissionTokenExpiryMs(admissionToken) {
   try {
     const exp = JSON.parse(Buffer.from(admissionToken.split('.')[1], 'base64url')).exp;
     return Number.isFinite(exp) ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The `jti` claim of an admission token, read without checking the signature (see above). Null if unreadable. */
+export function admissionTokenJti(admissionToken) {
+  try {
+    const { jti } = JSON.parse(Buffer.from(admissionToken.split('.')[1], 'base64url'));
+    return typeof jti === 'string' && jti ? jti : null;
   } catch {
     return null;
   }
@@ -113,8 +127,9 @@ export class WaitingRoomQueue {
 
   /**
    * Join the waiting room. Returns { queueToken, sequence, position, state, alreadyJoined }.
-   * A user who already holds a place, or whose admission token is still valid, gets the same token back.
-   * A user whose admission token has expired (or whose token is EXPIRED) is put back at the end of the line.
+   * A user who already holds a place, or whose admission token is still valid and unused, gets the same token back.
+   * A user whose admission token has expired or was already used for a reservation (or whose token is EXPIRED) is
+   * put back at the end of the line: one pass is one turn.
    */
   async join(eventId, userId) {
     if (!isValidId(eventId)) throw new BadInput('invalid eventId');
@@ -125,7 +140,7 @@ export class WaitingRoomQueue {
       ...userKeys, newQueueToken(eventId), this.userKeyTtlSeconds, userId,
     );
     let status = await this.status(token);
-    if (this.#admissionRanOut(status)) {
+    if (await this.#admissionRanOut(status)) {
       [token, score, created] = await this.redis.wrRejoin(
         ...userKeys, token, newQueueToken(eventId), this.userKeyTtlSeconds, userId,
       );
@@ -140,12 +155,14 @@ export class WaitingRoomQueue {
     };
   }
 
-  /** True if the user is out of line and holds no usable admission token. */
-  #admissionRanOut(status) {
+  /** True if the user is out of line and holds no usable admission token: expired, or already used to reserve. */
+  async #admissionRanOut(status) {
     if (status.state === 'EXPIRED') return true;
     if (status.state !== 'ADMITTED') return false;
     const expiresAt = admissionTokenExpiryMs(status.admissionToken);
-    return expiresAt !== null && expiresAt <= this.now();
+    if (expiresAt !== null && expiresAt <= this.now()) return true;
+    const jti = admissionTokenJti(status.admissionToken);
+    return jti !== null && (await this.redis.exists(usedKey(jti))) === 1;
   }
 
   /** WAITING (with position + ETA) | ADMITTED (with admissionToken) | EXPIRED (unknown or finished token). */

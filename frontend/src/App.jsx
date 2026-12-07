@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { getAvailability, getEvents, getMe, joinQueue, logout } from './api'
 import WaitingRoom from './WaitingRoom'
+import FinishBooking from './FinishBooking'
+import { findBooking } from './openBooking'
 import Checkout from './Checkout'
 import BookingResult from './BookingResult'
 import SignIn from './SignIn'
@@ -178,6 +180,10 @@ export default function App() {
   const [queueToken, setQueueToken] = useState('')
   const [admissionToken, setAdmissionToken] = useState('')
   const [holdId, setHoldId] = useState('')
+  // Join again on an event the user already booked: their open booking, the hold to resume, or a note in line.
+  const [openBooking, setOpenBooking] = useState(null)
+  const [resumeHold, setResumeHold] = useState(null)
+  const [rejoinNote, setRejoinNote] = useState('')
   const [joining, setJoining] = useState(false)
   const [joinError, setJoinError] = useState('')
   const joinRef = useRef(null)
@@ -213,6 +219,15 @@ export default function App() {
     setJoining(true)
 
     try {
+      // One pass is one turn: a booking still open for this event takes the user back to it instead of the line.
+      const found = await findBooking(signedInUser.userId, selectedEvent)
+      if (found?.open) {
+        setEventId(selectedEvent)
+        setOpenBooking(found)
+        return
+      }
+      setRejoinNote(found?.finished ? 'You already used your turn for this event, so you are back in line.' : '')
+
       const result = await joinQueue(selectedEvent, signedInUser.userId)
 
       if (!result?.queueToken) {
@@ -273,10 +288,19 @@ export default function App() {
     handleBackToEvents()
   }
 
+  function handleContinueBooking() {
+    if (openBooking.status === 'PAYMENT_PENDING') setHoldId(openBooking.hold.holdId)
+    else setResumeHold(openBooking.hold)
+    setOpenBooking(null)
+  }
+
   function handleBackToEvents() {
     setQueueToken('')
     setAdmissionToken('')
     setHoldId('')
+    setOpenBooking(null)
+    setResumeHold(null)
+    setRejoinNote('')
     setPage('events')
   }
 
@@ -347,7 +371,17 @@ export default function App() {
               onBack={handleBackToEvents}
             />
           </div>
-        ) : admissionToken ? (
+        ) : openBooking ? (
+          <div className="container">
+            <FinishBooking
+              eventName={selectedEvent?.name ?? eventId}
+              ticketCount={openBooking.hold.ticketIds?.length ?? 1}
+              paying={openBooking.status === 'PAYMENT_PENDING'}
+              onContinue={handleContinueBooking}
+              onBack={handleBackToEvents}
+            />
+          </div>
+        ) : admissionToken || resumeHold ? (
           <div className="container">
             <Checkout
               eventId={eventId}
@@ -355,6 +389,7 @@ export default function App() {
               priceCents={selectedEvent?.priceCents}
               userId={user?.userId ?? ''}
               admissionToken={admissionToken}
+              initialHold={resumeHold}
               onPaymentStarted={setHoldId}
               onBack={handleBackToEvents}
             />
@@ -365,6 +400,7 @@ export default function App() {
               queueToken={queueToken}
               eventId={eventId}
               eventName={selectedEvent?.name}
+              note={rejoinNote}
               onCheckout={setAdmissionToken}
               onLeave={handleBackToEvents}
             />

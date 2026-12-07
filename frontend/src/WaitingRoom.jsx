@@ -40,7 +40,7 @@ function formatSeatsLeft(available) {
   return `${available.toLocaleString()} seat${available === 1 ? '' : 's'} left`
 }
 
-export default function WaitingRoom({ queueToken, eventId, eventName, onLeave, onCheckout }) {
+export default function WaitingRoom({ queueToken, eventId, eventName, note, onLeave, onCheckout }) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
   const [connection, setConnection] = useState('Connecting')
@@ -257,6 +257,8 @@ export default function WaitingRoom({ queueToken, eventId, eventName, onLeave, o
               {formatSeatsLeft(seatsLeft)}
             </p>
           )}
+
+          {note && <p className="lead">{note}</p>}
 
           <p className="hint">
             Keep this tab open. We&apos;ll move you forward automatically, and the tab title shows your place in line.

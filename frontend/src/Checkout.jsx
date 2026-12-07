@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { getAvailability, payForBooking, reserveTickets } from './api'
 import { formatPrice, tokenExpiry, useCountdown } from './format'
 import { soldOutAdvice } from './soldOut'
+import { rememberBooking } from './openBooking'
 import { CountdownPill, Icon, Spinner } from './ui'
 
 const QUANTITIES = [1, 2, 3, 4]
@@ -9,10 +10,11 @@ const MAX_TICKETS = QUANTITIES[QUANTITIES.length - 1]
 
 const plural = (count, word) => `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`
 
-export default function Checkout({ eventId, eventName, priceCents, userId, admissionToken, onPaymentStarted, onBack }) {
+export default function Checkout({ eventId, eventName, priceCents, userId, admissionToken, initialHold, onPaymentStarted, onBack }) {
   const [quantity, setQuantity] = useState(1)
   const [paymentMethod, setPaymentMethod] = useState('tok_visa')
-  const [hold, setHold] = useState(null)
+  // initialHold: the user came back to a booking they already started ("Finish your booking").
+  const [hold, setHold] = useState(initialHold ?? null)
   // One reserve key for this whole checkout (#119). The admission token is bound to the key that first used it, so a
   // new key after a failed try (sold out, service busy) would be refused with token_already_used and the user would
   // lose their turn. Booking keeps only successful reservations, so the same key may be tried again, even with a
@@ -51,6 +53,7 @@ export default function Checkout({ eventId, eventName, priceCents, userId, admis
         reserveKey,
       )
       setHold(result)
+      rememberBooking(userId, eventId, result)
     } catch (err) {
       if (err.code === 'sold_out') {
         const next = await readAdvice(count)

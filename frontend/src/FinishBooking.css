@@ -1,0 +1,5 @@
+/* "Finish your booking" (FinishBooking.jsx): the amber twin of .status-success / .status-danger in App.css. */
+.status-warning {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
