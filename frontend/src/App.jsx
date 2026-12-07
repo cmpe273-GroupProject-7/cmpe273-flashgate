@@ -192,6 +192,8 @@ export default function App() {
   const [eventId, setEventId] = useState('')
   const [user, setUser] = useState(null)
   const [pendingEventId, setPendingEventId] = useState('')
+  // Sign in from the header before picking an event (#175).
+  const [signingIn, setSigningIn] = useState(false)
   const [queueToken, setQueueToken] = useState('')
   const [admissionToken, setAdmissionToken] = useState('')
   const [holdId, setHoldId] = useState('')
@@ -306,6 +308,17 @@ export default function App() {
     setPendingEventId('')
   }
 
+  // Header "Sign in": the same email + code sign-in, then back to the page the user was on.
+  function handleOpenSignIn() {
+    setSigningIn(true)
+    window.scrollTo({ top: 0 })
+  }
+
+  function handleSignedInFirst(signedInUser) {
+    setUser(signedInUser)
+    setSigningIn(false)
+  }
+
   async function handleSignOut() {
     try {
       await logout()
@@ -328,6 +341,7 @@ export default function App() {
       const depth = (window.history.state?.depth ?? 0) + 1
       window.history.pushState({ flashgate: true, depth }, '', hashFor(next))
     }
+    setSigningIn(false)
     setPage(next)
   }
 
@@ -419,6 +433,11 @@ export default function App() {
                 Admin
               </button>
             )}
+            {!user && !inFlow && !signingIn && (
+              <button type="button" className="nav-button" onClick={handleOpenSignIn}>
+                Sign in
+              </button>
+            )}
             {user && (
               <>
                 <button
@@ -494,6 +513,13 @@ export default function App() {
               eventName={events.find((event) => String(event.eventId ?? event.id) === pendingEventId)?.name}
               onSignedIn={handleSignedIn}
               onCancel={handleCancelSignIn}
+            />
+          </div>
+        ) : signingIn && !user ? (
+          <div className="container">
+            <SignIn
+              onSignedIn={handleSignedInFirst}
+              onCancel={() => setSigningIn(false)}
             />
           </div>
         ) : page === 'admin' && user ? (

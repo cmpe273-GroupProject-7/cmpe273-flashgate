@@ -9,6 +9,9 @@ export default function SignIn({ eventId, eventName, onSignedIn, onCancel }) {
   const [devCode, setDevCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // Opened from Join waiting room there is an event; from the header's Sign in button there is none (#175).
+  // Only the wording differs.
+  const joining = Boolean(eventId)
 
   async function handleSendCode(event) {
     event.preventDefault()
@@ -60,13 +63,15 @@ export default function SignIn({ eventId, eventName, onSignedIn, onCancel }) {
   return (
     <section className="signin-card card" aria-labelledby="signin-title">
       <div className="status-icon status-brand"><Icon name={step === 'email' ? 'mail' : 'shield'} size={28} /></div>
-      <p className="eyebrow">Sign in to join</p>
+      <p className="eyebrow">{joining ? 'Sign in to join' : 'Sign in'}</p>
       <h2 id="signin-title">
         {step === 'email' ? 'Sign in with your email' : 'Check your inbox'}
       </h2>
       <p className="lead">
         {step === 'email'
-          ? <>We&apos;ll email you a 6-digit code to join the line for <strong>{eventName ?? eventId}</strong>. No password needed.</>
+          ? joining
+            ? <>We&apos;ll email you a 6-digit code to join the line for <strong>{eventName ?? eventId}</strong>. No password needed.</>
+            : <>We&apos;ll email you a 6-digit code. No password needed.</>
           : <>We sent a 6-digit code to <strong>{email}</strong>.</>}
       </p>
 
@@ -110,7 +115,7 @@ export default function SignIn({ eventId, eventName, onSignedIn, onCancel }) {
           {error && <p className="error-message" role="alert">{error}</p>}
 
           <button type="submit" className="button-lg button-block" disabled={busy}>
-            {busy ? (<><Spinner /> Signing in...</>) : 'Sign in and join'}
+            {busy ? (<><Spinner /> Signing in...</>) : joining ? 'Sign in and join' : 'Sign in'}
           </button>
 
           <button
