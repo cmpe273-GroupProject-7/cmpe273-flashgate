@@ -83,6 +83,47 @@ paths:
         '401': { description: 'no session with AUTH_REQUIRED (sign_in_required)' }
         '404': { description: "hold not found, or another signed-in user's hold" }
         '409': { description: hold is not HELD (already paid, released or expired) }
+  /bookings:
+    get:
+      summary: The signed-in user's bookings, newest first (profile page, #168)
+      description: >-
+        Always needs a session cookie, whatever AUTH_REQUIRED says; the gateway sends booking the session user as
+        X-User-Id and never takes a userId from the request. Lists every hold the user made, including released and
+        expired ones. Seats and amount are the ones reserve recorded (booking-created), so they survive a release.
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bookings:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        holdId: { type: string, description: 'the booking id shown to the user' }
+                        status: { type: string, enum: [HELD, PAYMENT_PENDING, CONFIRMED, RELEASED, EXPIRED] }
+                        createdAt: { type: string, format: date-time }
+                        expiresAt: { type: string, format: date-time }
+                        event:
+                          type: object
+                          properties: { id: { type: string }, name: { type: string }, venue: { type: string }, startsAt: { type: string, format: date-time } }
+                        quantity: { type: integer }
+                        tickets:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              ticketId: { type: string }
+                              seat: { type: string, nullable: true }
+                              section: { type: string, nullable: true }
+                              tier: { type: string, nullable: true }
+                        amountCents: { type: integer }
+        '400': { description: 'limit out of range (bad_request)' }
+        '401': { description: 'no session (sign_in_required)' }
   /bookings/{holdId}:
     get:
       summary: Booking status

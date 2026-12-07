@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS holds (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS holds_expiry_idx ON holds (expires_at) WHERE status = 'HELD';
+-- The profile page lists a user's holds, newest first (#168, additive). Booking also runs this at startup.
+CREATE INDEX IF NOT EXISTS holds_user_idx ON holds (user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS bookings (
   id         UUID PRIMARY KEY,
