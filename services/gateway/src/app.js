@@ -171,6 +171,16 @@ export function buildApp({
     await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}/pay`, { ...idempotencyHeader(req), ...user });
   }));
 
+  // The signed-in user's bookings for the profile page (#168). Always needs a session, even with
+  // AUTH_REQUIRED=false: without one there is no user to list, and a userId in the query is never trusted.
+  app.get('/bookings', handle(async (req, res) => {
+    const session = sessionOf(req);
+    res.set('Cache-Control', 'no-store');
+    if (!session) throw new GatewayError(401, 'sign_in_required', 'sign in to see your bookings');
+    const limit = typeof req.query.limit === 'string' ? `?limit=${encodeURIComponent(req.query.limit)}` : '';
+    await forward(req, res, `/bookings${limit}`, { 'X-User-Id': session.sub });
+  }));
+
   app.get('/bookings/:holdId', handle(async (req, res) => {
     const user = bookingUser(req);
     await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}`, user);

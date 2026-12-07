@@ -51,6 +51,12 @@ export function buildApp({ pool, redis, inventoryUrl, holdTtlSeconds, inventoryT
     userId: req.get('X-User-Id'),
   })));
 
+  // The signed-in user's bookings (#168). Only X-User-Id names the user: the gateway sets it from the session.
+  app.get('/bookings', handle('list', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await bookings.listForUser({ userId: req.get('X-User-Id'), limit: req.query.limit }));
+  }));
+
   app.get('/bookings/:holdId', handle('status', async (req, res) => {
     res.json(await bookings.get(req.params.holdId, { userId: req.get('X-User-Id') }));
   }));

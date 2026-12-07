@@ -1,0 +1,208 @@
+/* Profile page (#168). Reuses .card, .chip, .badge, .avatar, .empty-state and .skeleton from App.css. */
+.container.profile-page {
+  padding-top: var(--space-7);
+}
+
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-6);
+}
+
+.profile-head h1 {
+  margin: var(--space-1) 0;
+  font-size: 28px;
+  overflow-wrap: anywhere;
+}
+
+.profile-head p:last-child {
+  margin: 0;
+}
+
+.avatar.avatar-lg {
+  width: 64px;
+  height: 64px;
+  font-size: 26px;
+}
+
+.profile-section-head {
+  margin-top: var(--space-7);
+}
+
+.profile-section-head h2 {
+  margin: var(--space-2) 0 0;
+  font-size: 24px;
+}
+
+.booking-list {
+  display: grid;
+  gap: var(--space-4);
+  margin: var(--space-5) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.booking-card {
+  display: flex;
+  gap: var(--space-5);
+  padding: var(--space-5);
+}
+
+.booking-card .skeleton-title {
+  width: 40%;
+}
+
+.booking-date {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius);
+  background: var(--primary-soft);
+  color: var(--primary-text);
+  line-height: 1.1;
+}
+
+.booking-date span {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.booking-date strong {
+  font-size: 24px;
+}
+
+.booking-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  flex: 1;
+}
+
+.booking-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.booking-title h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.booking-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.booking-meta dt {
+  color: var(--text-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.booking-meta dd {
+  margin: var(--space-1) 0 0;
+}
+
+.booking-id {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.booking-id-hint {
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+button.user-chip {
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+button.user-chip {
+  border-radius: var(--radius-pill);
+  font-weight: 400;
+}
+
+button.user-chip:hover:not(:disabled),
+button.user-chip.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-text);
+}
+
+button.user-chip:active:not(:disabled) {
+  transform: none;
+}
+
+/* During a queue or checkout the chip is not a link: look like the old plain chip, not a greyed-out button. */
+button.user-chip:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+button.user-chip:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+@media (max-width: 640px) {
+  .profile-head {
+    padding: var(--space-5);
+    gap: var(--space-4);
+  }
+
+  .profile-head h1 {
+    font-size: 18px;
+  }
+
+  .container.profile-page {
+    padding-top: var(--space-5);
+  }
+
+  .booking-card {
+    flex-direction: column;
+    padding: var(--space-4);
+  }
+
+  .booking-date {
+    flex-direction: row;
+    gap: var(--space-2);
+    width: auto;
+    height: auto;
+    padding: var(--space-1) var(--space-3);
+    align-self: flex-start;
+  }
+
+  .booking-date strong {
+    font-size: 16px;
+  }
+
+  .booking-title {
+    align-items: flex-start;
+  }
+}

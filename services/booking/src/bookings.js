@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { withTransaction } from '@flashgate/common';
 
 /**
- * Booking commands (contracts/openapi/booking.yaml): reserve, pay, status.
+ * Booking commands (contracts/openapi/booking.yaml): reserve, pay, status, and the user's bookings list.
  *
  * Reserve = inventory hold over HTTP, then the `booking-created` outbox row in booking's own transaction.
  * The two cannot share one DB transaction (inventory commits the hold itself), so every id is derived from the
@@ -24,6 +24,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const IDEMPOTENCY_KEY_RE = /^[!-~]{1,200}$/; // printable ASCII, no spaces (same rule as the gateway)
 const QUEUE_TOKEN_RE = /^[A-Za-z0-9_.-]{1,256}$/; // the waiting room's queue token (base64url parts joined by '.')
 export const MAX_QUANTITY = 4;
+export const DEFAULT_LIST_LIMIT = 20;
+export const MAX_LIST_LIMIT = 100;
+
+/**
+ * The index GET /bookings reads (same statement as contracts/db/schema.sql). The AWS database outlives deploys and
+ * initdb never re-runs schema.sql there, so booking creates it at startup (CREATE INDEX IF NOT EXISTS is a no-op
+ * once it exists).
+ */
+export const LIST_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS holds_user_idx ON holds (user_id, created_at DESC)';
 
 export class BookingError extends Error {
   /** @param {number} status HTTP status  @param {string} code JSON `error` field */
@@ -210,6 +219,67 @@ export class BookingService {
         }],
       );
       return { status: 202, body: { holdId, status: 'PAYMENT_PENDING' }, replayed: false };
+    });
+  }
+
+  /**
+   * GET /bookings (#168): the signed-in user's holds, newest first, for the profile page. Each one carries its
+   * event, its seats and what it costs. Seats and amount come from the hold's `booking-created` outbox row (the
+   * amount reserve computed), because a released or expired hold no longer owns its tickets; seat labels and
+   * sections are looked up by ticket id. `userId` is X-User-Id from the gateway; there is no other way to name one.
+   * @param {{ userId: string, limit?: number|string }} req
+   */
+  async listForUser({ userId, limit } = {}) {
+    if (typeof userId !== 'string' || !ID_RE.test(userId)) throw new BookingError(401, 'sign_in_required', 'sign in to see your bookings');
+    const n = limit === undefined || limit === '' ? DEFAULT_LIST_LIMIT : Number(limit);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_LIST_LIMIT) throw bad(`limit must be an integer 1-${MAX_LIST_LIMIT}`);
+
+    return this.track('list_bookings', async () => {
+      const { rows: holds } = await this.pool.query(
+        `SELECT h.id, h.event_id, h.status, h.created_at, h.expires_at,
+                e.name AS event_name, e.venue, e.starts_at, e.price_cents
+         FROM holds h JOIN events e ON e.id = h.event_id
+         WHERE h.user_id = $1
+         ORDER BY h.created_at DESC, h.id
+         LIMIT $2`,
+        [userId, n],
+      );
+      if (!holds.length) return { bookings: [] };
+
+      const { rows: created } = await this.pool.query(
+        `SELECT key, payload FROM outbox WHERE event_id = ANY($1::uuid[]) AND topic = 'booking-created'`,
+        [holds.map((h) => bookingCreatedEventId(h.id))],
+      );
+      const payloadOf = new Map(created.map((r) => [r.key, r.payload]));
+      const ticketIds = [...new Set(created.flatMap((r) => (r.payload.ticketIds ?? []).map(String)))].filter((id) => /^\d{1,18}$/.test(id));
+      const { rows: seats } = ticketIds.length ? await this.pool.query(
+        `SELECT t.id::text AS id, t.seat_label, s.name AS section, s.tier, s.price_cents
+         FROM tickets t LEFT JOIN sections s ON s.id = t.section_id
+         WHERE t.id = ANY($1::bigint[])`,
+        [ticketIds],
+      ) : { rows: [] };
+      const seatOf = new Map(seats.map((r) => [r.id, r]));
+
+      return {
+        bookings: holds.map((h) => {
+          const payload = payloadOf.get(h.id);
+          const tickets = (payload?.ticketIds ?? []).map((id) => {
+            const seat = seatOf.get(String(id));
+            return { ticketId: String(id), seat: seat?.seat_label ?? null, section: seat?.section ?? null, tier: seat?.tier ?? null };
+          });
+          const quantity = tickets.length;
+          return {
+            holdId: h.id,
+            status: h.status,
+            createdAt: h.created_at.toISOString(),
+            expiresAt: h.expires_at.toISOString(),
+            event: { id: h.event_id, name: h.event_name, venue: h.venue, startsAt: h.starts_at.toISOString() },
+            quantity,
+            tickets,
+            amountCents: typeof payload?.amountCents === 'number' ? payload.amountCents : h.price_cents * quantity,
+          };
+        }),
+      };
     });
   }
 
