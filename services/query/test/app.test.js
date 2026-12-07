@@ -78,8 +78,52 @@ test('GET /events/:eventId/availability returns ticket counts', async (t) => {
     eventId,
     available: 100,
     held: 10,
-    sold: 25
+    sold: 25,
+    sections: []
+  }, 'counts written before #134 have no sections field and read as no sections');
+});
+
+test('GET availability returns per-section counts (#134)', async (t) => {
+  if (!requireRedis(t)) return;
+
+  const floor = {
+    id: 'evt-x:floor', name: 'Floor', tier: 'Floor', priceCents: 12000,
+    mapShapeId: 'floor', viewImage: null, available: 60, held: 10, sold: 30
+  };
+  const upper = {
+    id: 'evt-x:upper', name: 'Upper Bowl', tier: 'Upper', priceCents: 5000,
+    mapShapeId: null, viewImage: '/views/upper.jpg', available: 40, held: 0, sold: 0
+  };
+  await redis.del(availabilityKey);
+  await redis.hset(availabilityKey, {
+    available: '100',
+    held: '10',
+    sold: '30',
+    sections: JSON.stringify([floor, upper])
   });
+
+  const response = await fetch(`${base}/events/${eventId}/availability`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    eventId,
+    available: 100,
+    held: 10,
+    sold: 30,
+    sections: [floor, upper]
+  });
+});
+
+test('GET availability rejects malformed section data', async (t) => {
+  if (!requireRedis(t)) return;
+
+  for (const sections of ['not json', '{"id":"a"}', JSON.stringify([{ id: 'a', name: 'A', tier: 'A', priceCents: 1, available: -1, held: 0, sold: 0, mapShapeId: null, viewImage: null }])]) {
+    await redis.del(availabilityKey);
+    await redis.hset(availabilityKey, { available: '1', held: '0', sold: '0', sections });
+
+    const response = await fetch(`${base}/events/${eventId}/availability`);
+    assert.equal(response.status, 500, `sections=${sections}`);
+    assert.deepEqual(await response.json(), { error: 'Invalid availability data' });
+  }
 });
 
 test('GET availability returns 404 for missing event data', async (t) => {

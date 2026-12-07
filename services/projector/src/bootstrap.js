@@ -1,18 +1,10 @@
-export async function initializeReadModel(pool, redis) {
+import { countSeats, writeCounts } from './projector.js';
+
+export async function initializeReadModel(pool, redis, { count = countSeats } = {}) {
   const { rows } = await pool.query(`
-    SELECT
-      e.id,
-      e.name,
-      e.venue,
-      e.starts_at,
-      e.price_cents,
-      COUNT(t.id) FILTER (WHERE t.status = 'AVAILABLE') AS available,
-      COUNT(t.id) FILTER (WHERE t.status = 'HELD') AS held,
-      COUNT(t.id) FILTER (WHERE t.status = 'SOLD') AS sold
-    FROM events e
-    LEFT JOIN tickets t ON t.event_id = e.id
-    GROUP BY e.id, e.name, e.venue, e.starts_at, e.price_cents
-    ORDER BY e.starts_at, e.id
+    SELECT id, name, venue, starts_at, price_cents
+    FROM events
+    ORDER BY starts_at, id
   `);
 
   const events = rows.map((row) => ({
@@ -24,9 +16,10 @@ export async function initializeReadModel(pool, redis) {
   }));
 
   // Overwrite (not set-if-missing): Postgres is the source of truth, so every start replaces whatever the read
-  // model held before, including counts that drifted while the projector was down.
-  for (const row of rows) {
-    await redis.hset(`{evt:${row.id}}:avail`, 'available', row.available, 'held', row.held, 'sold', row.sold);
+  // model held before, including counts that drifted while the projector was down. Each event is recounted the
+  // same way the projector recounts it after a booking event, sections included (#134).
+  for (const event of events) {
+    await writeCounts(redis, event.id, await count(pool, event.id));
   }
 
   await redis.set('events:list', JSON.stringify({ events }));

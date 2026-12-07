@@ -20,6 +20,23 @@ CREATE INDEX IF NOT EXISTS tickets_available_idx ON tickets (event_id) WHERE sta
 -- confirm/release find a hold's tickets by hold_id (added after v1, additive).
 CREATE INDEX IF NOT EXISTS tickets_hold_idx ON tickets (hold_id) WHERE hold_id IS NOT NULL;
 
+-- Venue sections and price tiers (#134, additive). A section belongs to one event and has its own price;
+-- map_shape_id names its shape in the venue SVG (#135), view_image its view-from-seat preview (#136).
+-- tickets.section_id is NULL for events without sections, which keep using events.price_cents.
+CREATE TABLE IF NOT EXISTS sections (
+  id           TEXT PRIMARY KEY,
+  event_id     TEXT NOT NULL REFERENCES events(id),
+  name         TEXT NOT NULL,
+  tier         TEXT NOT NULL,
+  price_cents  INTEGER NOT NULL CHECK (price_cents >= 0),
+  map_shape_id TEXT,
+  view_image   TEXT,
+  sort_order   INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (event_id, name)
+);
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS section_id TEXT REFERENCES sections(id);
+CREATE INDEX IF NOT EXISTS tickets_section_idx ON tickets (section_id) WHERE section_id IS NOT NULL;
+
 -- Hold = time-limited reservation. idempotency_key UNIQUE makes reserve retries safe.
 CREATE TABLE IF NOT EXISTS holds (
   id              UUID PRIMARY KEY,
@@ -157,3 +174,18 @@ ON CONFLICT DO NOTHING;
 INSERT INTO tickets (event_id, seat_label)
   SELECT 'evt-demo-1', 'GA-' || g FROM generate_series(1, 500) g
 ON CONFLICT DO NOTHING;
+
+-- Demo sections (#134): the 500 seats split into three price tiers. Only seats without a section are assigned,
+-- so running this again changes nothing.
+INSERT INTO sections (id, event_id, name, tier, price_cents, map_shape_id, sort_order) VALUES
+  ('evt-demo-1:floor', 'evt-demo-1', 'Floor', 'Floor', 12000, 'floor', 1),
+  ('evt-demo-1:lower', 'evt-demo-1', 'Lower Bowl', 'Lower', 8000, 'lower', 2),
+  ('evt-demo-1:upper', 'evt-demo-1', 'Upper Bowl', 'Upper', 5000, 'upper', 3)
+ON CONFLICT DO NOTHING;
+UPDATE tickets
+   SET section_id = CASE
+         WHEN substring(seat_label FROM 4)::int <= 100 THEN 'evt-demo-1:floor'
+         WHEN substring(seat_label FROM 4)::int <= 300 THEN 'evt-demo-1:lower'
+         ELSE 'evt-demo-1:upper'
+       END
+ WHERE event_id = 'evt-demo-1' AND section_id IS NULL AND seat_label ~ '^GA-[0-9]+$';

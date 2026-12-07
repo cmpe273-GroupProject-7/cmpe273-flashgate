@@ -6,6 +6,10 @@ const INGRESS_URL = (__ENV.INGRESS_URL || 'http://localhost:3001').replace(/\/$/
 const GATEWAY_URL = (__ENV.GATEWAY_URL || 'http://localhost:3003').replace(/\/$/, '');
 const ADMISSION_URL = (__ENV.ADMISSION_URL || '').replace(/\/$/, '');
 const EVENT_ID = __ENV.EVENT_ID || 'evt-demo-1';
+// Optional, comma-separated section ids (#134), e.g. SECTION_IDS=evt-demo-1:floor,evt-demo-1:upper. Users are spread
+// over them round-robin and each reserve is tagged with its section, so k6 reports latency per tier. Unset = any
+// section (the reserve body has no sectionId, as before). Needs inventory's sectionId support from #134.
+const SECTION_IDS = (__ENV.SECTION_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const VUS = Number(__ENV.VUS || 1);
 const POLL_SECONDS = Number(__ENV.POLL_SECONDS || 1);
 const TIMEOUT_SECONDS = Number(__ENV.TIMEOUT_SECONDS || 30);
@@ -93,19 +97,21 @@ export default function () {
 
   admitted.add(1);
 
+  const sectionId = SECTION_IDS.length ? SECTION_IDS[(__VU - 1) % SECTION_IDS.length] : null;
   const reserve = http.post(
     `${GATEWAY_URL}/bookings/reserve`,
-    JSON.stringify({ eventId: EVENT_ID, userId, quantity: 1 }),
+    JSON.stringify({ eventId: EVENT_ID, userId, quantity: 1, ...(sectionId ? { sectionId } : {}) }),
     {
       headers: {
         ...headers,
         Authorization: `Bearer ${admissionToken}`,
         'Idempotency-Key': `reserve-${userId}`,
       },
+      tags: { section: sectionId || 'any' },
     }
   );
 
-  reserveLatency.add(reserve.timings.duration);
+  reserveLatency.add(reserve.timings.duration, { section: sectionId || 'any' });
 
   if (!check(reserve, { 'reservation succeeded': r => r.status === 201 })) {
     failed.add(1);

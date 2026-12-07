@@ -19,7 +19,7 @@ Cluster-safe: keys for one event share the hash tag `{evt:<eventId>}` so Lua scr
 | `auth:rate:email:<emailHash>` | string (int), TTL 1 h | gateway | codes sent to one email in the last hour (at most 5) |
 | `auth:rate:ip:<ip>` | string (int), TTL 10 min | gateway | code requests from one client IP (at most 20). `emailHash` = hex SHA-256 of the lowercased email, so no key contains an address |
 | `idem:<key>` | string, TTL | booking | stored response for idempotency keys. Reserve uses `idem:reserve:<userId>:<Idempotency-Key>` (scoped per user, TTL `IDEMPOTENCY_TTL_SECONDS`, default 24h); it is only a cache, the derived `holdId` keeps retries safe without it |
-| `{evt:<eid>}:avail` | hash | projector | read model: availability counts |
+| `{evt:<eid>}:avail` | hash | projector | read model: availability counts `available`, `held`, `sold`, and `sections`: a JSON array of per-section counts `{id, name, tier, priceCents, mapShapeId, viewImage, available, held, sold}` (#134), written in the same `HSET` |
 | `{evt:<eid>}:projector:processed` | set | projector | processed Kafka event IDs for deduplication |
 | `events:list` | string (json) | projector | read model: event listing |
 
