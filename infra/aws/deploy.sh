@@ -3,7 +3,10 @@
 # release folder this script lives in, then points /opt/flashgate/current at it.
 set -euo pipefail
 
-RELEASE=$(cd "$(dirname "$0")/../.." && pwd)
+# pwd -P resolves symlinks, so running it as /opt/flashgate/current/infra/aws/deploy.sh still finds the real release
+# folder. With a plain pwd, RELEASE would be /opt/flashgate/current and the `ln -sfn` below would point that link at
+# itself ("too many levels of symbolic links").
+RELEASE=$(cd "$(dirname "$0")/../.." && pwd -P)
 SHARED=/opt/flashgate/shared
 ENV_FILE=$SHARED/.env
 mkdir -p "$SHARED"
