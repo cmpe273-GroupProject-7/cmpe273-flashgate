@@ -1456,6 +1456,10 @@ button:active:not(:disabled) {
 }
 
 .tier-card {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1480,6 +1484,10 @@ button:active:not(:disabled) {
   gap: var(--space-3);
 }
 
+.tier-card-head .badge {
+  white-space: nowrap;
+}
+
 .tier-card h3 {
   margin: 0;
   font-size: 16px;
@@ -1501,6 +1509,85 @@ button:active:not(:disabled) {
 
 .tier-sections li.is-picked {
   font-weight: 700;
+}
+
+.tier-card-main {
+  flex: 1;
+  min-width: 0;
+}
+
+/* View-from-seat preview (#136): thumbnail on the tier card, larger on hover or tap. */
+.seat-view-thumb {
+  display: block;
+  width: 96px;
+  height: 58px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: #1e1b4b;
+  cursor: zoom-in;
+}
+
+.seat-view-thumb:hover,
+.seat-view-thumb:focus-visible {
+  background: #1e1b4b;
+  box-shadow: var(--focus-ring);
+}
+
+.seat-view.is-open .seat-view-thumb {
+  cursor: zoom-out;
+}
+
+.seat-view-thumb img,
+.seat-view-thumb svg,
+.seat-view-large img,
+.seat-view-large svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.seat-view-large {
+  display: none;
+  position: absolute;
+  z-index: 5;
+  top: calc(100% - var(--space-3));
+  left: var(--space-4);
+  width: 280px;
+  max-width: calc(100% - 2 * var(--space-4));
+  margin: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.seat-view-large svg,
+.seat-view-large img {
+  height: auto;
+  aspect-ratio: 5 / 3;
+  border-radius: var(--radius-sm);
+}
+
+.seat-view-large figcaption {
+  margin-top: var(--space-2);
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.seat-view:hover .seat-view-large,
+.seat-view.is-open .seat-view-large {
+  display: block;
+}
+
+@media (hover: none) {
+  /* On touch screens a tap opens it; a sticky hover must not. */
+  .seat-view:hover:not(.is-open) .seat-view-large {
+    display: none;
+  }
 }
 
 /* ---------- Responsive ---------- */
@@ -1600,6 +1687,11 @@ button:active:not(:disabled) {
   .seat-map-head {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .seat-view-thumb {
+    width: 72px;
+    height: 44px;
   }
 
   .join-form-inline {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getAvailability } from './api'
+import SeatView from './SeatView'
 
 // Venue map and tier cards for one event (#135). Plain SVG, no map library.
 // Counts come from the per-section availability (#134) and refresh every 5 s like the event cards.
@@ -173,23 +174,26 @@ export default function SeatMap({ eventId, eventName }) {
               onFocus={() => setHoveredTier(tier.name)}
               onBlur={() => setHoveredTier('')}
             >
-              <div className="tier-card-head">
-                <h3>{tier.name}</h3>
-                <span className={`badge badge-${tier.available === 0 ? 'danger' : 'success'}`}>
-                  {seatsLeft(tier.available)}
-                </span>
+              <SeatView section={tier.sections[0]} />
+              <div className="tier-card-main">
+                <div className="tier-card-head">
+                  <h3>{tier.name}</h3>
+                  <span className={`badge badge-${tier.available === 0 ? 'danger' : 'success'}`}>
+                    {seatsLeft(tier.available)}
+                  </span>
+                </div>
+                {/* A tier that is one section of the same name needs no breakdown. */}
+                {!(tier.sections.length === 1 && tier.sections[0].name === tier.name) && (
+                  <ul className="tier-sections">
+                    {tier.sections.map((section) => (
+                      <li key={section.id} className={section.id === selectedId ? 'is-picked' : ''}>
+                        <span>{section.name}</span>
+                        <span className="muted">{seatsLeft(section.available)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
-              {/* A tier that is one section of the same name needs no breakdown. */}
-              {!(tier.sections.length === 1 && tier.sections[0].name === tier.name) && (
-              <ul className="tier-sections">
-                {tier.sections.map((section) => (
-                  <li key={section.id} className={section.id === selectedId ? 'is-picked' : ''}>
-                    <span>{section.name}</span>
-                    <span className="muted">{seatsLeft(section.available)}</span>
-                  </li>
-                ))}
-              </ul>
-              )}
             </li>
           ))}
         </ul>
