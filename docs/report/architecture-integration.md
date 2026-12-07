@@ -180,8 +180,8 @@ Integration found problems that no single slice's tests could see:
   integration, the same run confirmed every purchase.
 - **The in-flight cap stalled a load test.** With 200 virtual users and the 200-lease cap, only 99 users were
   confirmed. Users who had finished checkout still held their leases, so admission stopped. The load test now calls
-  `POST /admission/release` after a confirmation. Releasing the lease from the saga on `booking-confirmed` and on
-  release is the production fix, and it is listed under future work.
+  `POST /admission/release` after a confirmation. The production fix followed: the
+  saga now releases the lease when a booking is confirmed or released (Section V-A).
 - **Topics with one partition left one saga copy idle.** With the default single partition, Kafka gave all events to
   one consumer and the second saga copy only stood by. Creating topics with 3 partitions let both copies work. Order
   per booking is unaffected, because messages are keyed by hold id.

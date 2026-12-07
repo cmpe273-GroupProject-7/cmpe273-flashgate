@@ -6,11 +6,8 @@
 > Citations `[s1]`–`[s3]` are new (they go after `u2` in the merged list); `[r1]`, `[r2]`, `[r3]`, `[r5]` and `[r7]` are
 > from `architecture-integration.md`, `[j1]` from `implementation-booking-path.md`. The same text in LaTeX is in
 > `implementation-events-saga.tex`.
-> Describes three PRs that are still open. #124: the Kafka start-up retry (part 1) and 3 of the consumer helper tests.
-> #125: part 5 (alerts and the oversell check) and 7 of the saga tests. #127: the admission slot paragraph (part 3)
-> and 14 of the saga tests. If one is not merged, remove its lines and lower the counts in part 6.
-> If #127 merges, sections IV-B and VII, which list releasing the admission lease from the saga as future work, need
-> updating too.
+> #124, #125 and #127 are all merged, so every part described here is on main. Sections IV-B, VI-G and VII were
+> updated for #127 along with the waiting-room subsection.
 
 ## V-?. Events and the payment saga: outbox, Kafka consumers, saga, payment and notification
 

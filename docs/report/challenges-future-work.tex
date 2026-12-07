@@ -35,8 +35,6 @@ mock payments and one seat per user. The design has further limits:
 \begin{itemize}
 \item \textbf{One Redis slot per sale.} Strict order comes from one sequencer per event, so one sale's waiting room is
   bounded by a single Redis node (Section~III-K). Separate sales spread across nodes.
-\item \textbf{Leases outlive checkouts.} A user whose hold ends keeps an admission lease until it times out (600~s),
-  which caps sustained throughput at about 200 users per lease lifetime. The load test releases leases itself.
 \item \textbf{One host.} The AWS deployment runs every container on one EC2 instance. The services are stateless or
   backed by replicated stores, but we did not test them on separate hosts.
 \item \textbf{A shared database.} Booking and inventory share one PostgreSQL database, which keeps Pay to one
@@ -48,8 +46,6 @@ mock payments and one seat per user. The design has further limits:
 \subsection{Future work}
 
 \begin{itemize}
-\item Release the admission lease from the saga when a hold is confirmed or released, which removes the throughput
-  cap above without a test helper.
 \item Measure the booking path's maximum throughput by raising the admission rate step by step until database
   latency climbs. The same run would exercise adaptive backpressure under load, which our fixed-rate tests did not.
 \item Run the 20,000-user target from a separate load-generator machine against the AWS deployment, through the proxy
