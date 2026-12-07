@@ -59,6 +59,12 @@ export function logout() {
   return request('/auth/logout', { method: 'POST' })
 }
 
+// The signed-in user's bookings, newest first (#168): { bookings: [{ holdId, status, createdAt, event: { id, name,
+// venue, startsAt }, quantity, tickets: [{ ticketId, seat, section, tier }], amountCents }] }. 401 when signed out.
+export function getMyBookings(limit = 50) {
+  return request(`/bookings?limit=${encodeURIComponent(limit)}`, { cache: 'no-store' })
+}
+
 // Fetch events from the Query service.
 export function getEvents() {
   return request('/events')

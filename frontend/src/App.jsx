@@ -7,6 +7,7 @@ import Checkout from './Checkout'
 import BookingResult from './BookingResult'
 import SignIn from './SignIn'
 import SeatMap from './SeatMap'
+import Profile from './Profile'
 import { formatEventDate, formatPrice } from './format'
 import { Icon, Logo, Spinner } from './ui'
 import './App.css'
@@ -309,6 +310,18 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  // The email chip opens the profile page with the user's past bookings (#168).
+  function handleOpenProfile() {
+    setPage('profile')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  // The session ran out while on the profile page: show the signed-out header and the events.
+  function handleSessionEnded() {
+    setUser(null)
+    setPage('events')
+  }
+
   function handleGoHome() {
     setPage('home')
   }
@@ -346,10 +359,17 @@ export default function App() {
             )}
             {user && (
               <>
-                <span className="user-chip" title={user.email}>
+                <button
+                  type="button"
+                  className={`user-chip${page === 'profile' && !inFlow ? ' active' : ''}`}
+                  title={`${user.email}: my profile and bookings`}
+                  aria-label="My profile and bookings"
+                  onClick={handleOpenProfile}
+                  disabled={inFlow}
+                >
                   <span className="avatar" aria-hidden="true">{user.email?.[0]?.toUpperCase() ?? '?'}</span>
                   <span className="user-email">{user.email}</span>
-                </span>
+                </button>
                 <button
                   type="button"
                   className="ghost-button"
@@ -414,6 +434,8 @@ export default function App() {
               onCancel={handleCancelSignIn}
             />
           </div>
+        ) : page === 'profile' && user ? (
+          <Profile user={user} onBrowseEvents={handleBrowseEvents} onSignedOut={handleSessionEnded} />
         ) : page === 'home' ? (
           <>
             <section className="hero">

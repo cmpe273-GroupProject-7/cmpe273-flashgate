@@ -117,3 +117,26 @@ test('AUTH_REQUIRED=true with a session: reserve, pay and status carry X-User-Id
   assert.equal((await fetch(`${required.base}/bookings/${holdId}`, { headers: { Cookie: cookie(alice) } })).status, 200);
   assert.equal(booking.calls.at(-1).headers['x-user-id'], alice.id);
 });
+
+test('GET /bookings (profile, #168) needs a session even with AUTH_REQUIRED=false, and lists only the session user', async (t) => {
+  if (skipIfNoRedis(t)) return;
+  const before = booking.calls.length;
+  for (const res of await Promise.all([
+    fetch(`${open.base}/bookings`),
+    fetch(`${open.base}/bookings?userId=${alice.id}`, { headers: { 'X-User-Id': alice.id } }),
+    fetch(`${open.base}/bookings`, { headers: { Cookie: 'fg_session=forged' } }),
+  ])) {
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).error, 'sign_in_required');
+  }
+  assert.equal(booking.calls.length, before, 'nothing reaches booking without a session');
+
+  const res = await fetch(`${open.base}/bookings?limit=5&userId=${bob.id}`, { headers: { Cookie: cookie(alice), 'X-User-Id': bob.id } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { bookings: [] });
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const call = booking.calls.at(-1);
+  assert.equal(call.path, '/bookings');
+  assert.equal(call.headers['x-user-id'], alice.id);
+  assert.deepEqual({ ...call.query }, { limit: '5' }, 'only limit is passed on, never a userId');
+});
