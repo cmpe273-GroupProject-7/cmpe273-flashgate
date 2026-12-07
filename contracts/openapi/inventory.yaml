@@ -141,6 +141,50 @@ paths:
         '500':
           description: Unexpected failure (internal_error)
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /inventory/events:
+    post:
+      operationId: createEvent
+      summary: Create an event and its general-admission seats (admin page, #169)
+      description: >-
+        Called only by the gateway's POST /admin/events after it checks ADMIN_EMAILS. Inserts the events row and
+        seats GA-1..GA-n in one transaction. The gateway then asks the projector to list the event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, venue, startsAt, priceCents, seats]
+              properties:
+                id: { $ref: '#/components/schemas/Id' }
+                name: { type: string, maxLength: 120 }
+                venue: { type: string, maxLength: 120 }
+                startsAt: { type: string, format: date-time, description: must be in the future }
+                priceCents: { type: integer, minimum: 0, maximum: 1000000 }
+                seats: { type: integer, minimum: 1, maximum: 5000 }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { $ref: '#/components/schemas/Id' }
+                  name: { type: string }
+                  venue: { type: string }
+                  startsAt: { type: string, format: date-time }
+                  priceCents: { type: integer }
+                  seats: { type: integer }
+        '400':
+          description: A field is missing or out of range; the message names it (bad_request)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: An event with this id already exists (event_exists)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500':
+          description: Unexpected failure (internal_error)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
 components:
   parameters:
     HoldId: { name: holdId, in: path, required: true, schema: { type: string, format: uuid } }

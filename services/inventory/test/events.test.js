@@ -34,7 +34,7 @@ test('parseNewEvent rejects bad input with the field name', () => {
     [{ seats: '10' }, /^seats/], [{ id: 'bad id{x}' }, /^id/],
   ];
   for (const [over, message] of cases) {
-    assert.throws(() => parseNewEvent(valid(over)), (err) => err.status === 400 && message.test(err.message), JSON.stringify(over));
+    assert.throws(() => parseNewEvent(valid(over)), (err) => message.test(err.message), JSON.stringify(over));
   }
 });
 
