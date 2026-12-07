@@ -40,11 +40,28 @@ function formatSeatsLeft(available) {
   return `${available.toLocaleString()} seat${available === 1 ? '' : 's'} left`
 }
 
+// Seats left per tier from the availability's sections (#134), in the order the API lists them:
+// [{ name: 'Floor', available: 0 }, ...]. Empty when the event has no sections or the data is malformed.
+function tierSeats(sections) {
+  if (!Array.isArray(sections)) return []
+  const tiers = []
+  for (const section of sections) {
+    if (typeof section?.tier !== 'string' || !Number.isSafeInteger(section.available) || section.available < 0) {
+      return []
+    }
+    const tier = tiers.find((entry) => entry.name === section.tier)
+    if (tier) tier.available += section.available
+    else tiers.push({ name: section.tier, available: section.available })
+  }
+  return tiers
+}
+
 export default function WaitingRoom({ queueToken, eventId, eventName, note, onLeave, onCheckout }) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
   const [connection, setConnection] = useState('Connecting')
   const [seatsLeft, setSeatsLeft] = useState(null)
+  const [tiers, setTiers] = useState([])
   // Highest position seen, i.e. where the user started; drives the progress bar.
   const [startPosition, setStartPosition] = useState(null)
 
@@ -73,9 +90,15 @@ export default function WaitingRoom({ queueToken, eventId, eventName, note, onLe
     async function loadSeats() {
       try {
         const data = await getAvailability(eventId)
-        if (active && Number.isSafeInteger(data?.available)) setSeatsLeft(data.available)
+        if (active && Number.isSafeInteger(data?.available)) {
+          setSeatsLeft(data.available)
+          setTiers(tierSeats(data.sections))
+        }
       } catch {
-        if (active) setSeatsLeft(null)
+        if (active) {
+          setSeatsLeft(null)
+          setTiers([])
+        }
       }
     }
 
@@ -259,6 +282,18 @@ export default function WaitingRoom({ queueToken, eventId, eventName, note, onLe
           )}
 
           {note && <p className="lead">{note}</p>}
+
+          {seatsLeft > 0 && tiers.length > 1 && (
+            // Per tier (#138), so people know early whether the tier they want is going. Text, not colour only.
+            <ul className="tier-seats" aria-label="Seats left by tier">
+              {tiers.map((tier) => (
+                <li key={tier.name} className={tier.available === 0 ? 'is-sold-out' : ''}>
+                  <span>{tier.name}</span>
+                  <strong>{tier.available === 0 ? 'Sold out' : `${tier.available.toLocaleString()} left`}</strong>
+                </li>
+              ))}
+            </ul>
+          )}
 
           <p className="hint">
             Keep this tab open. We&apos;ll move you forward automatically, and the tab title shows your place in line.

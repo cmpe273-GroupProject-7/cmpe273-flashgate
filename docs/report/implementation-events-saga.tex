@@ -160,8 +160,77 @@ outbox-publisher 17, saga 46, payment 27, notification 12. The key ones:
   payment twice; processor errors are retried, then given up with one \texttt{payment-failed}.
 \end{itemize}
 
-Drills D2 (crashes and a full replay of every message) and D3 (every kind of duplicate) test these guards together on
-the full stack (Table~\ref{tab:drills}).
+\paragraph{Failure scenarios} The unit tests check each guard alone. Seven failure scenarios check them together on
+the full stack, by breaking one part of this slice on purpose while bookings are in flight; each ends in PASS or FAIL
+(Table~\ref{tab:saga-scenarios}). F6 and F7 are drills D2 and D3, scripts in the repository (\texttt{drills/d2},
+\texttt{drills/d3}; Table~\ref{tab:drills}). F1 to F5 run on the full Docker Compose stack: they stop or kill one
+component in the middle of steady booking traffic, start it again and wait for every booking to finish. Each booking
+in that traffic is a full user flow (join the line, reserve, pay), and each of F1 to F5 checks three kinds of things:
+
+\begin{itemize}
+\item \textbf{What users saw:} the HTTP answers during the fault (an error counts as a failure).
+\item \textbf{That the fault hit live work:} for example, charges or messages really were waiting while the component
+  was down. A run in which the fault touched no booking proves nothing, so it fails.
+\item \textbf{That nothing went wrong in the data:} 12 correctness rules, each a SQL count over PostgreSQL, are taken
+  before and after the run and none may grow. The rules are: no seat held or sold without a matching hold (oversell);
+  no sold seat without a booking row; no successful payment on a hold that is not confirmed; exactly one
+  \texttt{booking-confirmed} per confirmed hold; exactly one \texttt{inventory-released} per released or expired hold;
+  the saga agrees with the hold; every hold has a saga row; exactly one message per finished hold; no saga left in
+  flight; no outbox backlog; no outbox poison rows; no consumer message still failing.
+\end{itemize}
+
+F1 to F5 and F7 were run on Dec.~7, 2026, on the code of \texttt{main} together with PRs \#124 to \#127 (all merged
+since); F6 was run on Nov.~26, 2026. Each result below is from one run.
+
+\begin{table*}[t]
+\caption{Failure scenarios for this slice. In F1 to F5 all 12 correctness rules stayed unchanged.}
+\label{tab:saga-scenarios}
+\centering
+\begin{tabular}{@{}l p{0.13\textwidth} p{0.28\textwidth} p{0.45\textwidth}@{}}
+\toprule
+ & Scenario & Fault injected & Result \\
+\midrule
+F1 & Payment outage & \texttt{docker\ stop} payment for 30~s during one booking every 2~s & 9/9 checks: 33/33 \texttt{CONFIRMED}, users saw 0 errors, up to 13 charges waited, none lost a seat, backlog cleared 26~s after the restart, one payment and one message each \\
+F2 & Retry storm & \texttt{docker\ stop} payment for 30~s during one booking per second, then all waiting charges retry at once & 6/6 checks: 40/40 \texttt{CONFIRMED}, users saw 0 errors, 31 charges waiting at the restart reached payment over 27.5~s (at most 6 in one second), 0 payment errors, one payment each \\
+F3 & Kafka down & \texttt{docker\ stop} the only Kafka broker for 33~s during one booking every 2~s & 6/6 checks: 26/26 \texttt{CONFIRMED}, users saw 0 errors, 36 events waited in the outbox, all sent within 10~s of the restart, one message each \\
+F4 & Notification down & \texttt{docker\ stop} notification for 27~s during one booking every 3~s & 6/6 checks: 15/15 \texttt{CONFIRMED}, users saw 0 errors, Kafka lag rose to 18, caught up 12~s after the restart, exactly one message each \\
+F5 & Saga crash & \texttt{docker\ kill} the saga for 10~s during one booking every 2~s & 5/5 checks: 22/22 \texttt{CONFIRMED}, users saw 0 errors, 6 paid bookings were waiting at the restart, each finished with one payment \\
+F6 & Consumer crashes and full replay (drill D2) & 13 \texttt{kill\ -9} on the two saga copies and notification in 25~s during 40 bookings, then every message delivered again & 13/13 checks: every booking \texttt{CONFIRMED} or \texttt{RELEASED} as its card dictates (28 confirmed, 8 declined, 4 timed out), no double charge, one message per user; the replay changed nothing (735 saga and 485 notification duplicates skipped) \\
+F7 & Duplicate payments (drill D3) & 10 identical Pay clicks, 10 concurrent saga charges, a resent payment result, payment killed mid-charge & 42/42 checks: in each case exactly 1 charge, 1 confirmation, 1 message \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{itemize}
+\item \textbf{F1, payment outage.} Pay still answered \texttt{202}, since it only records the request. The saga's
+  charges waited and were retried with backoff, jitter and the same idempotency key; no hold expired meanwhile, so
+  nobody lost a seat. This is the ``outages delay, never fail'' trade-off below, measured.
+\item \textbf{F2, retry storm.} Without jitter, the 31 waiting charges would retry in bursts that could
+  knock payment over again. Randomized retry waits \cite{s2} and the saga's per-second charge cap spread them out. (A
+  Nov.~28 run failed only because the test booked a sold-out concert.)
+\item \textbf{F3, Kafka down.} Reserve and Pay do not need Kafka: each writes its events to the outbox table in the
+  same transaction as the change, and the publisher sent them once the broker was back. (A Nov.~28 run failed on a
+  projector bug, negative seat counts from replayed events, fixed on Dec.~3 by recounting seats from PostgreSQL.)
+\item \textbf{F4, notification down.} Nothing waits for the message, so bookings kept confirming while events waited
+  in Kafka. Each message was sent once because it is recorded in the same transaction as the event it handles. (A
+  Nov.~28 run failed on the same projector bug as F3.)
+\item \textbf{F5, saga crash.} The saga's state and leases are PostgreSQL rows, not memory, so the restarted process
+  finished every waiting booking. Confirmations resumed 21~s after the restart because Kafka waits up to 30~s (its default
+  session timeout) for the killed consumer to time out. (A Nov.~28 run failed because the kill hit no booking in flight.)
+\item \textbf{F6, consumer crashes and full replay (drill D2).} Test cards decide the outcome: succeed (with 30\%
+  temporary errors), declined, or too slow. After the kills, the drill resets the consumer groups to the earliest
+  offset and stops inventory and payment, so any repeated work would fail loudly; every replayed message was skipped
+  by \texttt{processed\_events} and the database stayed identical.
+\item \textbf{F7, duplicate payments (drill D3).} Four cases: duplicate Pay clicks (a second tab with a new key gets
+  \texttt{409}), duplicate and racing saga charges, a resent \texttt{payment-succeeded}, and payment killed mid-charge
+  (the restarted worker finished the same payment). Each case is checked for exactly 1 payment, 1 confirmation, 1
+  booking and 1 message.
+\end{itemize}
+
+These are single runs on one laptop, with the services as single local processes, so they show that the slice
+recovers correctly, not how fast it would recover in production. The 30~s wait in F5 is not a laptop effect: it is
+Kafka's default session timeout. A network partition of payment (slow or lost answers instead of a stopped service)
+was planned but not built, so it is not tested.
 
 \subsubsection{Trade-offs}
 

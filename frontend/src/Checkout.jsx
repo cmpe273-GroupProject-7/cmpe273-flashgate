@@ -3,6 +3,8 @@ import { getAvailability, payForBooking, reserveTickets } from './api'
 import { formatPrice, tokenExpiry, useCountdown } from './format'
 import { soldOutAdvice } from './soldOut'
 import { rememberBooking } from './openBooking'
+import CardForm from './CardForm'
+import { EMPTY_CARD, tokenize, validateCard } from './mockCard'
 import { CountdownPill, Icon, Spinner } from './ui'
 
 const QUANTITIES = [1, 2, 3, 4]
@@ -12,7 +14,8 @@ const plural = (count, word) => `${count.toLocaleString()} ${word}${count === 1 
 
 export default function Checkout({ eventId, eventName, priceCents, userId, admissionToken, initialHold, onPaymentStarted, onBack }) {
   const [quantity, setQuantity] = useState(1)
-  const [paymentMethod, setPaymentMethod] = useState('tok_visa')
+  const [card, setCard] = useState(EMPTY_CARD)
+  const [cardErrors, setCardErrors] = useState({})
   // initialHold: the user came back to a booking they already started ("Finish your booking").
   const [hold, setHold] = useState(initialHold ?? null)
   // One reserve key for this whole checkout (#119). The admission token is bound to the key that first used it, so a
@@ -92,11 +95,16 @@ export default function Checkout({ eventId, eventName, priceCents, userId, admis
   async function handlePay() {
     if (busy || !hold?.holdId) return
 
+    // The card is checked and turned into a test token here, in the browser; only the token is sent.
+    const problems = validateCard(card)
+    setCardErrors(problems)
+    if (Object.keys(problems).length > 0) return
+
     setBusy(true)
     setError('')
 
     try {
-      await payForBooking(hold.holdId, paymentMethod, paymentKey)
+      await payForBooking(hold.holdId, tokenize(card).token, paymentKey)
       onPaymentStarted(hold.holdId)
     } catch (err) {
       if (err.code === 'sign_in_required') {
@@ -107,6 +115,12 @@ export default function Checkout({ eventId, eventName, priceCents, userId, admis
     } finally {
       setBusy(false)
     }
+  }
+
+  // Editing a field clears its error message until the next Pay.
+  function handleCardChange(next) {
+    setCardErrors((errs) => Object.fromEntries(Object.entries(errs).filter(([field]) => next[field] === card[field])))
+    setCard(next)
   }
 
   function handleQuantityChange(event) {
@@ -223,18 +237,7 @@ export default function Checkout({ eventId, eventName, priceCents, userId, admis
             {hold.expiresAt && <span className="muted"> until {new Date(hold.expiresAt).toLocaleTimeString()}</span>}
           </p>
 
-          <label htmlFor="payment-method">Payment method</label>
-          <div className="select-with-icon">
-            <Icon name="card" size={18} />
-            <select
-              id="payment-method"
-              value={paymentMethod}
-              onChange={(event) => setPaymentMethod(event.target.value)}
-              disabled={busy}
-            >
-              <option value="tok_visa">Test Visa payment</option>
-            </select>
-          </div>
+          <CardForm card={card} onChange={handleCardChange} errors={cardErrors} disabled={busy} />
 
           <button type="button" className="button-lg button-block" onClick={handlePay} disabled={busy}>
             {busy ? (<><Spinner /> Starting payment...</>) : (<>Pay {total ?? 'now'}</>)}
