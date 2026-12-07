@@ -47,6 +47,10 @@ export function stubBooking({ delayMs = 0 } = {}) {
     if (req.params.holdId === 'missing') return res.status(404).json({ error: 'hold_not_found' });
     res.status(202).json({ holdId: req.params.holdId, status: 'PAYMENT_PENDING' });
   });
+  app.post('/bookings/:holdId/extend', (req, res) => {
+    calls.push({ path: req.path, headers: req.headers, body: req.body });
+    res.json({ holdId: req.params.holdId, status: 'HELD', expiresAt: new Date(Date.now() + 360_000).toISOString() });
+  });
   app.get('/bookings/:holdId', (req, res) => {
     calls.push({ path: req.path, headers: req.headers });
     res.json({ holdId: req.params.holdId, status: 'HELD' });

@@ -3,7 +3,7 @@ info:
   title: FlashGate Inventory API (internal)
   version: 1.0.0
   description: >-
-    Seat holds in Postgres (services/inventory). Booking calls hold; the saga calls confirm and release. Not
+    Seat holds in Postgres (services/inventory). Booking calls hold and extend; the saga calls confirm and release. Not
     reachable through the gateway or the edge proxy. Every call is safe to repeat, so a caller that timed out
     retries with the same request. Errors are `{ error, message }`; the code in brackets in each response's
     description is the `error` value. infra/test/inventory-contract.test.js keeps this file in sync with the code.
@@ -137,6 +137,43 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '409':
           description: The hold is CONFIRMED; sold seats are never released (hold_confirmed)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500':
+          description: Unexpected failure (internal_error)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /inventory/holds/{holdId}/extend:
+    post:
+      operationId: extendHold
+      summary: One-time "Extend +60s" for the owner's HELD hold (booking, #141)
+      description: >-
+        Moves expiresAt back by 60 seconds and sets holds.extended_at, once per hold. Calling again changes nothing
+        and returns the hold with the same expiresAt. A hold past expiresAt is never revived, and one that left HELD
+        (payment started, released, expired, confirmed) is not extended. The expiry worker either expires the hold
+        before this call locks it (409 here) or sees the new expiresAt.
+      parameters: [{ $ref: '#/components/parameters/HoldId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId: { $ref: '#/components/schemas/Id' }
+      responses:
+        '200':
+          description: Extended (or already extended); expiresAt is the new deadline
+          content: { application/json: { schema: { $ref: '#/components/schemas/Hold' } } }
+        '400':
+          description: holdId is not a UUID or userId is missing or malformed (bad_request)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '404':
+          description: No such hold, or the hold belongs to another user (hold_not_found)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: >-
+            The hold is not HELD, e.g. payment started or it was released (hold_not_extendable), or it is HELD but
+            already past expiresAt (hold_expired)
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '500':
           description: Unexpected failure (internal_error)

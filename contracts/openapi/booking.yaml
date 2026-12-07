@@ -62,6 +62,26 @@ paths:
         '401': { description: 'no session with AUTH_REQUIRED (sign_in_required)' }
         '404': { description: "hold not found, or another signed-in user's hold" }
         '409': { description: hold is not HELD (already paid, released or expired) }
+  /bookings/{holdId}/extend:
+    post:
+      summary: One-time "Extend +60s" for a held reservation (#141)
+      description: >-
+        Needs a session cookie, even without AUTH_REQUIRED: only the hold's owner may extend it. Moves expiresAt
+        back by 60 seconds, once per hold; asking again returns the same expiresAt, so no Idempotency-Key is
+        needed. A hold past expiresAt is never revived, and once payment has started it is not extended.
+      parameters:
+        - { name: holdId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { holdId: { type: string }, status: { type: string, enum: [HELD] }, expiresAt: { type: string, format: date-time } }
+        '401': { description: 'no session (sign_in_required)' }
+        '404': { description: "hold not found, or another user's hold (hold_not_found)" }
+        '409': { description: 'payment started, or the hold was released or confirmed (hold_not_extendable); already past expiresAt (hold_expired)' }
+        '503': { description: 'inventory unreachable (inventory_unavailable); safe to retry' }
   /bookings/{holdId}:
     get:
       summary: Booking status
@@ -72,7 +92,10 @@ paths:
             application/json:
               schema:
                 type: object
-                properties: { holdId: { type: string }, status: { type: string, enum: [HELD, PAYMENT_PENDING, CONFIRMED, RELEASED, EXPIRED] } }
+                properties:
+                  holdId: { type: string }
+                  status: { type: string, enum: [HELD, PAYMENT_PENDING, CONFIRMED, RELEASED, EXPIRED] }
+                  expiresAt: { type: string, format: date-time, description: 'current deadline, later after Extend +60s (#141)' }
         '401': { description: 'no session with AUTH_REQUIRED (sign_in_required)' }
         '404': { description: "hold not found, or another signed-in user's hold" }
 # Internal (booking and saga -> inventory: hold, confirm, release), not exposed through the gateway:

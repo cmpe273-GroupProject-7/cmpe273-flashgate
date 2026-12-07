@@ -18,7 +18,7 @@ export function buildApp({ pool, redis, inventoryUrl, holdTtlSeconds, inventoryT
 
   const requests = new client.Counter({
     name: 'booking_requests_total',
-    help: 'Reserve and pay requests by outcome (created, replayed, sold_out, hold_not_payable, ...)',
+    help: 'Reserve, pay and extend requests by outcome (created, replayed, sold_out, hold_not_payable, ...)',
     labelNames: ['action', 'outcome'],
     registers: [registry],
   });
@@ -50,6 +50,9 @@ export function buildApp({ pool, redis, inventoryUrl, holdTtlSeconds, inventoryT
     paymentMethod: req.body?.paymentMethod,
     userId: req.get('X-User-Id'),
   })));
+
+  // One-time 'Extend +60s' (#141): only the signed-in owner (X-User-Id), only a HELD hold that has not expired.
+  app.post('/bookings/:holdId/extend', handle('extend', (req) => bookings.extend(req.params.holdId, { userId: req.get('X-User-Id') })));
 
   app.get('/bookings/:holdId', handle('status', async (req, res) => {
     res.json(await bookings.get(req.params.holdId, { userId: req.get('X-User-Id') }));

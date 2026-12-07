@@ -29,6 +29,13 @@ export function buildApp({ pool, holdTtlSeconds = 300, expiryIntervalMs, expiryB
     registers: [registry],
   });
 
+  const holdExtensions = new client.Counter({
+    name: 'inventory_hold_extensions_total',
+    help: 'Successful "Extend +60s" calls (#141): extended, or replayed when the hold was already extended',
+    labelNames: ['outcome'],
+    registers: [registry],
+  });
+
   const handle = (fn) => async (req, res) => {
     try {
       await fn(req, res);
@@ -65,6 +72,13 @@ export function buildApp({ pool, holdTtlSeconds = 300, expiryIntervalMs, expiryB
   // { reason?: PAYMENT_FAILED | PAYMENT_TIMEOUT | EXPIRED | CANCELLED } (default CANCELLED)
   app.post('/inventory/holds/:holdId/release', handle(async (req, res) => {
     const { replayed, ...body } = await store.release(req.params.holdId, { reason: req.body?.reason });
+    res.json(body);
+  }));
+
+  // { userId } (the owner; booking passes the signed-in user) -> 200 with the new expiresAt, also when already extended
+  app.post('/inventory/holds/:holdId/extend', handle(async (req, res) => {
+    const { replayed, ...body } = await store.extend(req.params.holdId, { userId: req.body?.userId });
+    holdExtensions.inc({ outcome: replayed ? 'replayed' : 'extended' });
     res.json(body);
   }));
 

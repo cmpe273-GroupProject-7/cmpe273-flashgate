@@ -117,3 +117,31 @@ test('AUTH_REQUIRED=true with a session: reserve, pay and status carry X-User-Id
   assert.equal((await fetch(`${required.base}/bookings/${holdId}`, { headers: { Cookie: cookie(alice) } })).status, 200);
   assert.equal(booking.calls.at(-1).headers['x-user-id'], alice.id);
 });
+
+const extend = (base, holdId, headers = {}) => fetch(`${base}/bookings/${holdId}/extend`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}',
+});
+
+test('extend (#141) needs a session even with AUTH_REQUIRED=false; a client-sent X-User-Id does not count', async (t) => {
+  if (skipIfNoRedis(t)) return;
+  const before = booking.calls.length;
+  for (const headers of [{}, { 'X-User-Id': alice.id }, { Cookie: 'fg_session=forged' }]) {
+    const res = await extend(open.base, 'h-1', headers);
+    assert.equal(res.status, 401, JSON.stringify(headers));
+    assert.equal((await res.json()).error, 'sign_in_required');
+  }
+  assert.equal(booking.calls.length, before, 'nothing reached booking');
+});
+
+test('extend with a session goes to booking as the signed-in user', async (t) => {
+  if (skipIfNoRedis(t)) return;
+  for (const app of [open, required]) {
+    const res = await extend(app.base, 'h-2', { Cookie: cookie(bob), 'X-User-Id': alice.id });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual([body.holdId, body.status], ['h-2', 'HELD']);
+    const call = booking.calls.at(-1);
+    assert.equal(call.path, '/bookings/h-2/extend');
+    assert.equal(call.headers['x-user-id'], bob.id, 'the session user, not the header the client sent');
+  }
+});

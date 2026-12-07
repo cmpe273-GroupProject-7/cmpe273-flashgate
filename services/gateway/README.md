@@ -25,6 +25,8 @@ token reach booking exactly once (`test/app.test.js`).
 Then the request goes to booking (`BOOKING_URL`) with `Idempotency-Key`, `X-Admission-Jti` and `X-Admission-Seq`
 (the waiting-room sequence, so booking can record admission order for the FIFO check). The admission token itself
 is not forwarded. `POST /bookings/{holdId}/pay` and `GET /bookings/{holdId}` are passed through as-is.
+`POST /bookings/{holdId}/extend` ("Extend +60s", #141) always needs a session, even without `AUTH_REQUIRED`
+(`401 sign_in_required`), and goes to booking with the session's `X-User-Id`, since only the owner may extend.
 Booking unreachable -> `502 booking_unavailable`; slower than `BOOKING_TIMEOUT_MS` -> `504 booking_timeout`.
 
 ```bash

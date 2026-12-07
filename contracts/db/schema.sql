@@ -28,9 +28,20 @@ CREATE TABLE IF NOT EXISTS holds (
   status          TEXT NOT NULL DEFAULT 'HELD' CHECK (status IN ('HELD','PAYMENT_PENDING','CONFIRMED','RELEASED','EXPIRED')),
   expires_at      TIMESTAMPTZ NOT NULL,
   idempotency_key TEXT NOT NULL UNIQUE,
-  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  extended_at     TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS holds_expiry_idx ON holds (expires_at) WHERE status = 'HELD';
+-- "Extend +60s" (#141, additive): set when the hold's one extension moved expires_at. Older databases get it here,
+-- or from inventory at start-up (ensureExtensionColumn), since Postgres runs this file only on an empty volume.
+-- Checked first, so re-running this file on a current database takes no lock on holds.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = current_schema() AND table_name = 'holds' AND column_name = 'extended_at') THEN
+    ALTER TABLE holds ADD COLUMN extended_at TIMESTAMPTZ;
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS bookings (
   id         UUID PRIMARY KEY,
