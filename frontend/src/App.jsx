@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getAvailability, getEvents, getMe, joinQueue, logout } from './api'
 import WaitingRoom from './WaitingRoom'
 import Checkout from './Checkout'
 import BookingResult from './BookingResult'
 import SignIn from './SignIn'
+import SeatMap from './SeatMap'
+import { formatEventDate, formatPrice } from './format'
+import { Icon, Logo, Spinner } from './ui'
 import './App.css'
 
 function normalizeEvents(data) {
@@ -11,7 +14,15 @@ function normalizeEvents(data) {
   return Array.isArray(events) ? events : []
 }
 
-function EventCard({ event, onSelect }) {
+function availabilityTone(availability) {
+  if (!availability) return null
+  if (availability.available === 0) return { label: 'Sold out', tone: 'danger' }
+  const total = availability.available + availability.held + availability.sold
+  if (total > 0 && availability.available / total <= 0.1) return { label: 'Selling fast', tone: 'warning' }
+  return { label: 'On sale', tone: 'success' }
+}
+
+function EventCard({ event, selected, onSelect }) {
   const id = event.eventId ?? event.id
   const [availability, setAvailability] = useState(null)
   const [availabilityError, setAvailabilityError] = useState(false)
@@ -41,31 +52,120 @@ function EventCard({ event, onSelect }) {
   }, [id])
 
   const soldOut = availability?.available === 0
+  const badge = availabilityTone(availability)
+  const date = formatEventDate(event.startsAt)
+  const price = formatPrice(event.priceCents)
+  const total = availability ? availability.available + availability.held + availability.sold : 0
+  const takenPercent = total > 0 ? Math.round(((availability.held + availability.sold) / total) * 100) : 0
 
   return (
-    <article className="event-card">
-      <p className="eyebrow">EVENT</p>
-      <h3>{event.name ?? event.title ?? id}</h3>
-      <p className="event-id">ID: {id}</p>
-      <p className="event-id" role="status">
-        {availability
-          ? soldOut
-            ? 'Sold out'
-            : `${availability.available} available · ${availability.held} held · ${availability.sold} sold`
-          : availabilityError
-            ? 'Availability unavailable'
-            : 'Checking availability...'}
-      </p>
-      <button
-        type="button"
-        onClick={() => onSelect(String(id))}
-        disabled={soldOut}
-      >
-        {soldOut ? 'Sold out' : 'Select event'}
-      </button>
+    <article className={`event-card${selected ? ' is-selected' : ''}${soldOut ? ' is-sold-out' : ''}`}>
+      <div className="event-banner">
+        {date && (
+          <div className="date-block" aria-hidden="true">
+            <span>{date.month}</span>
+            <strong>{date.day}</strong>
+          </div>
+        )}
+        {badge && <span className={`badge badge-${badge.tone}`}>{badge.label}</span>}
+      </div>
+
+      <div className="event-body">
+        <h3>{event.name ?? event.title ?? id}</h3>
+
+        <div className="chips">
+          {event.venue && (
+            <span className="chip"><Icon name="pin" size={14} />{event.venue}</span>
+          )}
+          {date && (
+            <span className="chip"><Icon name="calendar" size={14} />{date.full}</span>
+          )}
+          {price && (
+            <span className="chip"><Icon name="ticket" size={14} />{price}</span>
+          )}
+        </div>
+
+        <div className="availability" role="status">
+          {availability ? (
+            <>
+              <div className="availability-row">
+                <span>
+                  <strong>{availability.available.toLocaleString()}</strong> seats left
+                </span>
+                <span className="muted">{availability.sold.toLocaleString()} sold · {availability.held.toLocaleString()} held</span>
+              </div>
+              <div className="meter" aria-hidden="true">
+                <span style={{ width: `${takenPercent}%` }} />
+              </div>
+            </>
+          ) : availabilityError ? (
+            <span className="muted">Availability unavailable right now</span>
+          ) : (
+            <span className="skeleton skeleton-line" aria-label="Checking availability" />
+          )}
+        </div>
+
+        <button
+          type="button"
+          className={selected ? 'button-selected' : ''}
+          onClick={() => onSelect(String(id))}
+          disabled={soldOut}
+          aria-pressed={selected}
+        >
+          {soldOut ? 'Sold out' : selected ? (<><Icon name="check" size={16} /> Selected</>) : 'Select event'}
+        </button>
+      </div>
     </article>
   )
 }
+
+function EventSkeletons() {
+  return [0, 1, 2].map((key) => (
+    <div key={key} className="event-card event-card-skeleton" aria-hidden="true">
+      <div className="event-banner skeleton" />
+      <div className="event-body">
+        <span className="skeleton skeleton-title" />
+        <span className="skeleton skeleton-line" />
+        <span className="skeleton skeleton-line short" />
+      </div>
+    </div>
+  ))
+}
+
+// Seats left across all listed events, for the landing hero. Refreshed like the event cards.
+function useTotalSeatsLeft(events) {
+  const [total, setTotal] = useState(null)
+  const ids = events.map((event) => event.eventId ?? event.id).filter(Boolean).join(',')
+
+  useEffect(() => {
+    if (!ids) return undefined
+    let active = true
+
+    async function load() {
+      const results = await Promise.allSettled(ids.split(',').map((id) => getAvailability(id)))
+      const counts = results
+        .filter((result) => result.status === 'fulfilled' && Number.isSafeInteger(result.value?.available))
+        .map((result) => result.value.available)
+      if (active) setTotal(counts.length ? counts.reduce((sum, count) => sum + count, 0) : null)
+    }
+
+    load()
+    const timer = setInterval(load, 5000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [ids])
+
+  return ids ? total : null
+}
+
+const STEPS = [
+  { icon: 'users', title: 'Join the queue', text: 'Pick an event and step into a fair, first-come-first-served virtual waiting room.' },
+  { icon: 'door', title: 'Get admitted', text: 'FlashGate admits people at a steady rate, so the booking system never melts down.' },
+  { icon: 'ticket', title: 'Reserve seats', text: 'Your admission pass lets you hold seats. Holds are atomic, so nothing is oversold.' },
+  { icon: 'card', title: 'Pay and confirm', text: 'Pay before the hold runs out and get your confirmation in seconds.' },
+]
 
 export default function App() {
   const [events, setEvents] = useState([])
@@ -80,6 +180,8 @@ export default function App() {
   const [holdId, setHoldId] = useState('')
   const [joining, setJoining] = useState(false)
   const [joinError, setJoinError] = useState('')
+  const joinRef = useRef(null)
+  const totalSeatsLeft = useTotalSeatsLeft(events)
 
   useEffect(() => {
     let active = true
@@ -180,207 +282,295 @@ export default function App() {
 
   function handleBrowseEvents() {
     setPage('events')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   function handleGoHome() {
     setPage('home')
   }
 
-  return (
-    <main className="app-shell">
-      <header className="site-header">
-        <button
-          type="button"
-          className="brand brand-button"
-          onClick={handleGoHome}
-        >
-          <span className="brand-mark">F</span>
-          <span>FlashGate</span>
-        </button>
+  function handleSelectEvent(id) {
+    setEventId(id)
+    setJoinError('')
+    joinRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
 
-        <nav className="header-nav" aria-label="Main navigation">
-          <span className="header-label">Fair access. Real-time queues.</span>
-          <button type="button" onClick={handleBrowseEvents}>
-            Browse Events
+  const selectedEvent = events.find((event) => String(event.eventId ?? event.id) === eventId.trim())
+  const inFlow = Boolean(holdId || admissionToken || queueToken || pendingEventId)
+
+  return (
+    <div className="app-shell">
+      <header className="site-header">
+        <div className="container header-inner">
+          <button
+            type="button"
+            className="brand brand-button"
+            onClick={handleGoHome}
+            aria-label="FlashGate home"
+          >
+            <Logo />
+            <span>FlashGate</span>
           </button>
-          {user && (
-            <>
-              <span className="header-label">{user.email}</span>
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={handleSignOut}
-              >
-                Sign out
+
+          <nav className="header-nav" aria-label="Main navigation">
+            <span className="header-label">Fair access. Real-time queues.</span>
+            {!inFlow && (
+              <button type="button" className="nav-button" onClick={handleBrowseEvents}>
+                <span className="nav-long">Browse events</span>
+                <span className="nav-short">Events</span>
               </button>
-            </>
-          )}
-        </nav>
+            )}
+            {user && (
+              <>
+                <span className="user-chip" title={user.email}>
+                  <span className="avatar" aria-hidden="true">{user.email?.[0]?.toUpperCase() ?? '?'}</span>
+                  <span className="user-email">{user.email}</span>
+                </span>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={handleSignOut}
+                >
+                  Sign out
+                </button>
+              </>
+            )}
+          </nav>
+        </div>
       </header>
 
-      {holdId ? (
-        <BookingResult
-          holdId={holdId}
-          onBack={handleBackToEvents}
-        />
-      ) : admissionToken ? (
-        <Checkout
-          eventId={eventId}
-          userId={user?.userId ?? ''}
-          admissionToken={admissionToken}
-          onPaymentStarted={setHoldId}
-          onBack={handleBackToEvents}
-        />
-      ) : queueToken ? (
-        <WaitingRoom
-          queueToken={queueToken}
-          eventId={eventId}
-          onCheckout={setAdmissionToken}
-          onLeave={handleBackToEvents}
-        />
-      ) : pendingEventId ? (
-        <SignIn
-          eventId={pendingEventId}
-          onSignedIn={handleSignedIn}
-          onCancel={handleCancelSignIn}
-        />
-      ) : (
-        <>
-          {page === 'home' && (
-            <section className="intro">
-            <p className="eyebrow">WELCOME TO FLASHGATE</p>
-            <h1>Your next event starts here.</h1>
-            <p>
-              Browse available events and join a fair, real-time
-              waiting room when you're ready.
-            </p>
-            <div className="hero-actions">
-                <button type="button" onClick={handleBrowseEvents}>
-                  Browse Events
+      <main className="page">
+        {holdId ? (
+          <div className="container">
+            <BookingResult
+              holdId={holdId}
+              onBack={handleBackToEvents}
+            />
+          </div>
+        ) : admissionToken ? (
+          <div className="container">
+            <Checkout
+              eventId={eventId}
+              eventName={selectedEvent?.name}
+              priceCents={selectedEvent?.priceCents}
+              userId={user?.userId ?? ''}
+              admissionToken={admissionToken}
+              onPaymentStarted={setHoldId}
+              onBack={handleBackToEvents}
+            />
+          </div>
+        ) : queueToken ? (
+          <div className="container">
+            <WaitingRoom
+              queueToken={queueToken}
+              eventId={eventId}
+              eventName={selectedEvent?.name}
+              onCheckout={setAdmissionToken}
+              onLeave={handleBackToEvents}
+            />
+          </div>
+        ) : pendingEventId ? (
+          <div className="container">
+            <SignIn
+              eventId={pendingEventId}
+              eventName={events.find((event) => String(event.eventId ?? event.id) === pendingEventId)?.name}
+              onSignedIn={handleSignedIn}
+              onCancel={handleCancelSignIn}
+            />
+          </div>
+        ) : page === 'home' ? (
+          <>
+            <section className="hero">
+              <div className="container hero-inner">
+                <div className="hero-copy">
+                  <span className="hero-pill">
+                    <span className="live-dot" aria-hidden="true" />
+                    Live waiting room for flash sales
+                  </span>
+                  <h1>
+                    Get the tickets.
+                    <br />
+                    <span className="gradient-text">Skip the chaos.</span>
+                  </h1>
+                  <p>
+                    FlashGate puts everyone in a fair, real-time line when demand spikes,
+                    then lets people in at a pace the system can handle. No crashes, no bots
+                    cutting ahead, and never a seat sold twice.
+                  </p>
+                  <div className="hero-actions">
+                    <button type="button" className="button-lg" onClick={handleBrowseEvents}>
+                      Browse events <Icon name="arrowRight" size={18} />
+                    </button>
+                    <a className="hero-link" href="#how-it-works-title">How it works</a>
+                  </div>
+
+                  <dl className="hero-stats" aria-live="polite">
+                    <div>
+                      <dt>Events on sale</dt>
+                      <dd>{loading ? <span className="skeleton skeleton-num" /> : eventsError ? '—' : events.length}</dd>
+                    </div>
+                    <div>
+                      <dt>Seats left now</dt>
+                      <dd>{totalSeatsLeft == null ? (loading ? <span className="skeleton skeleton-num" /> : '—') : totalSeatsLeft.toLocaleString()}</dd>
+                    </div>
+                    <div>
+                      <dt>Queue order</dt>
+                      <dd>FIFO</dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className="hero-visual" aria-hidden="true">
+                  <div className="preview-card">
+                    <div className="preview-top">
+                      <span className="eyebrow">Waiting room</span>
+                      <span className="live-tag"><span className="live-dot" />Live</span>
+                    </div>
+                    <p className="preview-label">Your place in line</p>
+                    <p className="preview-number">#42</p>
+                    <div className="progress"><span style={{ width: '68%' }} /></div>
+                    <div className="preview-meta">
+                      <span>~1 min wait</span>
+                      <span>58 admitted ahead of you</span>
+                    </div>
+                  </div>
+                  <div className="preview-toast">
+                    <span className="toast-icon"><Icon name="check" size={16} /></span>
+                    <div>
+                      <strong>Booking confirmed</strong>
+                      <span>2 tickets · GA</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="container how-it-works" aria-labelledby="how-it-works-title">
+              <p className="eyebrow">Simple and fair</p>
+              <h2 id="how-it-works-title">How it works</h2>
+              <div className="steps-grid">
+                {STEPS.map((step, index) => (
+                  <article className="step-card" key={step.title}>
+                    <div className="step-head">
+                      <span className="step-icon"><Icon name={step.icon} size={20} /></span>
+                      <span className="step-number">0{index + 1}</span>
+                    </div>
+                    <h3>{step.title}</h3>
+                    <p>{step.text}</p>
+                  </article>
+                ))}
+              </div>
+
+              <div className="cta-band">
+                <div>
+                  <h2>Ready when the doors open?</h2>
+                  <p>Browse without signing in. You only need your email when you join a line.</p>
+                </div>
+                <button type="button" className="button-lg button-light" onClick={handleBrowseEvents}>
+                  Explore events <Icon name="arrowRight" size={18} />
                 </button>
               </div>
             </section>
-          )}
+          </>
+        ) : (
+          <div className="container events-page">
+            <section className="events-section" aria-labelledby="events-title">
+              <div className="section-head">
+                <div>
+                  <p className="eyebrow">Upcoming</p>
+                  <h1 id="events-title">Events</h1>
+                </div>
+                <p className="section-sub">
+                  Seat counts update live every few seconds.
+                </p>
+              </div>
 
-          {page === 'home' && (
-            <section className="landing-stats" aria-labelledby="landing-stats-title">
-              <p className="eyebrow">EXPLORE FLASHGATE</p>
-              <h2 id="landing-stats-title">Events on FlashGate</h2>
+              {!loading && eventsError && (
+                <p className="notice" role="status">
+                  Event listings are not available yet.
+                  You can still join using an event ID below.
+                </p>
+              )}
 
-              {loading ? (
-                <p role="status">Loading events...</p>
-              ) : eventsError ? (
-                <p role="status">Event statistics are currently unavailable.</p>
-              ) : (
-                <div className="stat-card">
-                  <strong>{events.length}</strong>
-                  <span>Listed events</span>
+              {!loading && !eventsError && events.length === 0 && (
+                <div className="empty-state">
+                  <Icon name="calendar" size={28} />
+                  <p>No events are listed right now. Enter an event ID below to join.</p>
                 </div>
               )}
 
-              <button type="button" onClick={handleBrowseEvents}>
-                Explore Events
-              </button>
-            </section>
-          )}
+              <div className="event-grid">
+                {loading ? (
+                  <EventSkeletons />
+                ) : (
+                  events.map((event) => {
+                    const id = event.eventId ?? event.id
+                    if (!id) return null
 
-          {page === 'home' && (
-            <section className="how-it-works" aria-labelledby="how-it-works-title">
-              <p className="eyebrow">SIMPLE AND FAIR</p>
-              <h2 id="how-it-works-title">How It Works</h2>
-              <div className="steps-grid">
-                <article className="step-card">
-                  <span className="step-number">01</span>
-                  <h3>Join the Queue</h3>
-                  <p>Choose an event and enter the virtual waiting room.</p>
-                </article>
-                <article className="step-card">
-                  <span className="step-number">02</span>
-                  <h3>Get Admitted</h3>
-                  <p>Wait for your turn as FlashGate controls admission.</p>
-                </article>
-                <article className="step-card">
-                  <span className="step-number">03</span>
-                  <h3>Reserve Tickets</h3>
-                  <p>Reserve available tickets when you are admitted.</p>
-                </article>
-                <article className="step-card">
-                  <span className="step-number">04</span>
-                  <h3>Complete Payment</h3>
-                  <p>Submit your payment and check your booking status.</p>
-                </article>
+                    return (
+                      <EventCard
+                        key={id}
+                        event={event}
+                        selected={String(id) === eventId.trim()}
+                        onSelect={handleSelectEvent}
+                      />
+                    )
+                  })
+                )}
               </div>
             </section>
-          )}
 
-          {page === "events" && <section className="events-section">
-            <h2>Events</h2>
-
-            {loading && <p>Loading events...</p>}
-
-            {!loading && eventsError && (
-              <p className="notice" role="status">
-                Event listings are not available yet.
-                You can still join using an event ID.
-              </p>
+            {selectedEvent && (
+              <SeatMap eventId={String(selectedEvent.eventId ?? selectedEvent.id)} eventName={selectedEvent.name} />
             )}
 
-            {!loading && !eventsError && events.length === 0 && (
-              <p className="notice">
-                No events are currently listed.
-                Enter an event ID below to join.
-              </p>
-            )}
+            <section className="join-section card" ref={joinRef} aria-labelledby="join-title">
+              <div className="join-copy">
+                <h2 id="join-title">
+                  {selectedEvent ? `Join the line for ${selectedEvent.name}` : 'Join the waiting room'}
+                </h2>
+                <p>
+                  {selectedEvent ? 'You picked an event. ' : 'Select an event above or enter its ID. '}
+                  {user
+                    ? `You're signed in as ${user.email}.`
+                    : "You'll sign in with a one-time email code when you join."}
+                </p>
+              </div>
 
-            <div className="event-grid">
-              {events.map((event) => {
-                const id = event.eventId ?? event.id
-                if (!id) return null
+              <form onSubmit={handleJoin} className="join-form join-form-inline">
+                <div className="field">
+                  <label htmlFor="event-id">Event ID</label>
+                  <input
+                    id="event-id"
+                    value={eventId}
+                    onChange={(event) => setEventId(event.target.value)}
+                    placeholder="e.g. evt-demo-1"
+                    required
+                    maxLength={64}
+                  />
+                </div>
 
-                return (
-                  <EventCard key={id} event={event} onSelect={setEventId} />
-                )
-              })}
-            </div>
-          </section>}
-
-          {page === "events" && <section className="join-section">
-            <h2>Join the waiting room</h2>
-            <p>
-              Select an event above or enter its ID.
-              {user
-                ? ` You're signed in as ${user.email}.`
-                : " You'll sign in with your email when you join."}
-            </p>
-
-            <form onSubmit={handleJoin} className="join-form">
-              <label htmlFor="event-id">Event ID</label>
-              <input
-                id="event-id"
-                value={eventId}
-                onChange={(event) => setEventId(event.target.value)}
-                placeholder="Enter event ID"
-                required
-                maxLength={64}
-              />
+                <button type="submit" className="button-lg" disabled={joining}>
+                  {joining ? (<><Spinner /> Joining...</>) : (<>Join waiting room <Icon name="arrowRight" size={18} /></>)}
+                </button>
+              </form>
 
               {joinError && (
                 <p className="error-message" role="alert">
                   {joinError}
                 </p>
               )}
-
-              <button type="submit" disabled={joining}>
-                {joining ? 'Joining...' : 'Join waiting room'}
-              </button>
-            </form>
-          </section>}
-        </>
-      )}
+            </section>
+          </div>
+        )}
+      </main>
 
       <footer className="site-footer">
-        FlashGate · Distributed Virtual Waiting Room
+        <div className="container footer-inner">
+          <span className="brand-small"><Logo size={20} /> FlashGate</span>
+          <span>Distributed virtual waiting room · CMPE 273</span>
+        </div>
       </footer>
-    </main>
+    </div>
   )
 }

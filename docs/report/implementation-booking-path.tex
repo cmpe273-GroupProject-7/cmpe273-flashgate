@@ -159,9 +159,9 @@ Each guard was also removed on purpose to check that the tests catch it. Without
   ever having removed them.
 \item \textbf{A shared database.} Booking and inventory share one PostgreSQL database, and Pay updates \texttt{holds}
   directly. That keeps Pay to one transaction, at the cost of coupling the two schemas.
-\item \textbf{Leases outlive checkouts.} A user whose hold is confirmed, released or expired keeps an admission lease
-  until it times out (600~s). D4 and the load test both showed it (Section~IV-B). Releasing the lease when a hold ends
-  is future work.
+\item \textbf{Leases outlived checkouts.} A user whose hold was confirmed, released or expired kept an admission lease
+  until it timed out (then 600~s). D4 and the load test both showed it (Section~IV-B). The saga now releases the lease
+  when a booking ends (Section~\ref{sec:waiting-room}).
 \end{itemize}
 
 \subsubsection{Drill D4: abandon a checkout}\label{sec:d4}

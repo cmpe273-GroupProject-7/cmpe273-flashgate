@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getBookingStatus } from './api'
+import { Icon, Spinner } from './ui'
 
 const FINAL_STATUSES = ['CONFIRMED', 'RELEASED', 'EXPIRED']
 
@@ -46,10 +47,15 @@ export default function BookingResult({ holdId, onBack }) {
   const failed = status === 'RELEASED'
   const expired = status === 'EXPIRED'
 
-  return (
-    <section className="booking-result" aria-live="polite">
-      <p className="eyebrow">BOOKING RESULT</p>
+  const tone = confirmed ? 'success' : failed || expired ? 'danger' : 'pending'
 
+  return (
+    <section className={`booking-result card result-${tone}`} aria-live="polite">
+      <div className={`status-icon status-${tone}`}>
+        {confirmed ? <Icon name="check" size={40} /> : failed ? <Icon name="x" size={40} /> : expired ? <Icon name="clock" size={40} /> : <Spinner />}
+      </div>
+
+      <p className="eyebrow">Booking result</p>
       <h2>
         {confirmed
           ? 'Booking confirmed!'
@@ -60,33 +66,39 @@ export default function BookingResult({ holdId, onBack }) {
               : 'Processing your booking...'}
       </h2>
 
-      <p>Hold ID: {holdId}</p>
-      <p>Status: <strong>{status}</strong></p>
+      <p className="lead">
+        {confirmed
+          ? 'Your payment was successful and your tickets are confirmed.'
+          : failed
+            ? 'Your reservation was released. Please return and try again.'
+            : expired
+              ? 'Your reservation expired before payment could finish.'
+              : 'We are confirming your payment. This usually takes a few seconds.'}
+      </p>
 
-      {confirmed && (
-        <p>Your payment was successful and your tickets are confirmed.</p>
-      )}
-
-      {failed && (
-        <p>Your reservation was released. Please return and try again.</p>
-      )}
-
-      {expired && (
-        <p>Your reservation expired before payment could finish.</p>
-      )}
+      <div className="order-summary">
+        <div className="summary-row">
+          <span className="muted">Booking ID</span>
+          <code>{holdId}</code>
+        </div>
+        <div className="summary-row">
+          <span className="muted">Status</span>
+          <span className={`badge badge-${tone === 'pending' ? 'neutral' : tone}`}>{status}</span>
+        </div>
+      </div>
 
       {checking && !FINAL_STATUSES.includes(status) && (
-        <p>Checking booking status automatically...</p>
+        <p className="hint">Checking booking status automatically...</p>
       )}
 
       {error && <p className="error-message" role="alert">{error}</p>}
 
       <button
         type="button"
-        className="secondary-button"
+        className={confirmed ? 'button-lg' : 'ghost-button back-button'}
         onClick={onBack}
       >
-        Back to events
+        {confirmed ? 'Browse more events' : (<><Icon name="arrowLeft" size={16} /> Back to events</>)}
       </button>
     </section>
   )

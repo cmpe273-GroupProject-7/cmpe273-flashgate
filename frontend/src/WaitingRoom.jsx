@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getAvailability, getQueueStatus, streamQueueStatus } from './api'
+import { formatClock, tokenExpiry, useCountdown } from './format'
+import { Icon } from './ui'
 
 const SEATS_REFRESH_MS = 5000
 
@@ -38,11 +40,30 @@ function formatSeatsLeft(available) {
   return `${available.toLocaleString()} seat${available === 1 ? '' : 's'} left`
 }
 
-export default function WaitingRoom({ queueToken, eventId, onLeave, onCheckout }) {
+// Seats left per tier from the availability's sections (#134), in the order the API lists them:
+// [{ name: 'Floor', available: 0 }, ...]. Empty when the event has no sections or the data is malformed.
+function tierSeats(sections) {
+  if (!Array.isArray(sections)) return []
+  const tiers = []
+  for (const section of sections) {
+    if (typeof section?.tier !== 'string' || !Number.isSafeInteger(section.available) || section.available < 0) {
+      return []
+    }
+    const tier = tiers.find((entry) => entry.name === section.tier)
+    if (tier) tier.available += section.available
+    else tiers.push({ name: section.tier, available: section.available })
+  }
+  return tiers
+}
+
+export default function WaitingRoom({ queueToken, eventId, eventName, onLeave, onCheckout }) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState('')
   const [connection, setConnection] = useState('Connecting')
   const [seatsLeft, setSeatsLeft] = useState(null)
+  const [tiers, setTiers] = useState([])
+  // Highest position seen, i.e. where the user started; drives the progress bar.
+  const [startPosition, setStartPosition] = useState(null)
 
   const state = status?.state || 'CONNECTING'
   const waiting = state === 'WAITING' || state === 'CONNECTING'
@@ -69,9 +90,15 @@ export default function WaitingRoom({ queueToken, eventId, onLeave, onCheckout }
     async function loadSeats() {
       try {
         const data = await getAvailability(eventId)
-        if (active && Number.isSafeInteger(data?.available)) setSeatsLeft(data.available)
+        if (active && Number.isSafeInteger(data?.available)) {
+          setSeatsLeft(data.available)
+          setTiers(tierSeats(data.sections))
+        }
       } catch {
-        if (active) setSeatsLeft(null)
+        if (active) {
+          setSeatsLeft(null)
+          setTiers([])
+        }
       }
     }
 
@@ -95,6 +122,9 @@ export default function WaitingRoom({ queueToken, eventId, onLeave, onCheckout }
 
       setStatus(data)
       setError('')
+      if (data.state === 'WAITING' && Number.isFinite(data.position)) {
+        setStartPosition((previous) => Math.max(previous ?? 0, data.position))
+      }
 
       if (data.state === 'ADMITTED' || data.state === 'EXPIRED') {
         finished = true
@@ -163,69 +193,116 @@ export default function WaitingRoom({ queueToken, eventId, onLeave, onCheckout }
     }
   }, [queueToken])
 
+  const position = status?.position
+  const progress = state === 'ADMITTED'
+    ? 100
+    : startPosition > 1 && Number.isFinite(position)
+      ? Math.max(4, Math.round(((startPosition - position) / (startPosition - 1)) * 100))
+      : 4
+  const admissionLeft = useCountdown(state === 'ADMITTED' ? tokenExpiry(status?.admissionToken) : null)
+
   return (
-    <section className="waiting-room" aria-live="polite">
-      <p className="eyebrow">FLASHGATE WAITING ROOM</p>
-      <h2>
-        {state === 'ADMITTED'
-          ? "You're admitted!"
-          : state === 'EXPIRED'
-            ? 'Your queue session expired'
-            : "You're in the waiting room"}
-      </h2>
+    <section className={`waiting-room card state-${state.toLowerCase()}`} aria-live="polite">
+      <div className="room-top">
+        <p className="eyebrow">Waiting room</p>
+        {waiting && (
+          <span className={`live-tag${connection === 'Live' ? '' : ' live-tag-muted'}`} aria-label={`Connection: ${connection}`}>
+            <span className="live-dot" aria-hidden="true" />
+            {connection === 'Live' ? 'Live' : connection === 'Polling' ? 'Updating' : 'Connecting'}
+          </span>
+        )}
+      </div>
 
-      <p className="event-label">Event: {eventId}</p>
+      <p className="event-label">{eventName ?? eventId}</p>
 
-      {waiting && seatsLeft != null && (
-        // aria-live off: the count refreshes every 5 s and should not be read out each time.
-        <p
-          className={seatsLeft === 0 ? 'seats-left seats-left-none' : 'seats-left'}
-          aria-live="off"
-        >
-          {formatSeatsLeft(seatsLeft)}
-        </p>
-      )}
-
-      {state === 'WAITING' && (
-        <div className="queue-details">
-          <div>
-            <span className="detail-label">Your position</span>
-            <strong>{status.position ?? '—'}</strong>
-          </div>
-          <div>
-            <span className="detail-label">Estimated wait</span>
-            <strong>{formatWait(status.estimatedWaitSeconds)}</strong>
-          </div>
-        </div>
-      )}
-
-      {state === 'CONNECTING' && (
-        <p>Checking your queue position...</p>
-      )}
-
-      {state === 'ADMITTED' && (
-        <div>
-          <p>Your turn has arrived. You can now reserve your tickets.</p>
+      {state === 'ADMITTED' ? (
+        <div className="admitted">
+          <div className="status-icon status-success"><Icon name="check" size={36} /></div>
+          <h2>You&apos;re in!</h2>
+          <p className="lead">
+            {admissionLeft != null
+              ? <>You have <strong className="mono">{formatClock(admissionLeft)}</strong> to reserve your tickets.</>
+              : 'Your turn has arrived. You can now reserve your tickets.'}
+          </p>
           <button
             type="button"
+            className="button-lg"
             onClick={() => onCheckout(status.admissionToken)}
             disabled={!status?.admissionToken}
           >
-            Continue to checkout
+            Continue to checkout <Icon name="arrowRight" size={18} />
           </button>
         </div>
-      )}
+      ) : state === 'EXPIRED' ? (
+        <div className="admitted">
+          <div className="status-icon status-danger"><Icon name="clock" size={36} /></div>
+          <h2>Your queue session expired</h2>
+          <p className="lead">Your session has expired. You can return and join again.</p>
+        </div>
+      ) : (
+        <>
+          <h2 className="sr-only">You&apos;re in the waiting room</h2>
+          <div className="position-ring">
+            <span className="pulse" aria-hidden="true" />
+            <div className="position-inner">
+              <span className="detail-label">Your place in line</span>
+              <strong className="position-number">
+                {state === 'WAITING' && position != null ? `#${position.toLocaleString()}` : '…'}
+              </strong>
+            </div>
+          </div>
 
-      {state === 'EXPIRED' && (
-        <p>Your session has expired. You can return and join again.</p>
+          <div className="progress progress-lg" aria-hidden="true">
+            <span style={{ width: `${progress}%` }} />
+          </div>
+
+          {state === 'WAITING' ? (
+            <div className="queue-details">
+              <div>
+                <span className="detail-label">Estimated wait</span>
+                <strong>{formatWait(status.estimatedWaitSeconds)}</strong>
+              </div>
+              <div>
+                <span className="detail-label">People ahead of you</span>
+                <strong>{position != null ? Math.max(0, position - 1).toLocaleString() : '—'}</strong>
+              </div>
+            </div>
+          ) : (
+            <p className="lead">Checking your queue position...</p>
+          )}
+
+          {seatsLeft != null && (
+            // aria-live off: the count refreshes every 5 s and should not be read out each time.
+            <p
+              className={seatsLeft === 0 ? 'seats-left seats-left-none' : 'seats-left'}
+              aria-live="off"
+            >
+              {formatSeatsLeft(seatsLeft)}
+            </p>
+          )}
+
+          {seatsLeft > 0 && tiers.length > 1 && (
+            // Per tier (#138), so people know early whether the tier they want is going. Text, not colour only.
+            <ul className="tier-seats" aria-label="Seats left by tier">
+              {tiers.map((tier) => (
+                <li key={tier.name} className={tier.available === 0 ? 'is-sold-out' : ''}>
+                  <span>{tier.name}</span>
+                  <strong>{tier.available === 0 ? 'Sold out' : `${tier.available.toLocaleString()} left`}</strong>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <p className="hint">
+            Keep this tab open. We&apos;ll move you forward automatically, and the tab title shows your place in line.
+          </p>
+        </>
       )}
 
       {error && <p className="error-message" role="alert">{error}</p>}
 
-      <p className="connection-status">Connection: {connection}</p>
-
-      <button type="button" onClick={onLeave} className="secondary-button">
-        Back to events
+      <button type="button" onClick={onLeave} className="ghost-button back-button">
+        <Icon name="arrowLeft" size={16} /> Back to events
       </button>
     </section>
   )
