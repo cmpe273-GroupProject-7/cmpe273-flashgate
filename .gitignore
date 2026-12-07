@@ -9,3 +9,6 @@ coverage/
 .idea/
 .vscode/
 loadtests/results/
+
+# Redis snapshots from a local redis-server run
+dump.rdb
