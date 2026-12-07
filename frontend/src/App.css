@@ -609,6 +609,20 @@ button:active:not(:disabled) {
   color: #e0e7ff;
 }
 
+/* ---------- Back link (#173) ---------- */
+.page-back {
+  padding: var(--space-2) var(--space-3);
+  font-size: 14px;
+}
+
+.page-back-row {
+  padding-top: var(--space-5);
+}
+
+.events-page .page-back {
+  margin-bottom: var(--space-4);
+}
+
 /* ---------- Events ---------- */
 .events-page {
   padding-top: var(--space-7);
