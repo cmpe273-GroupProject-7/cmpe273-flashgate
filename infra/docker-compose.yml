@@ -35,6 +35,7 @@ services:
     ports: ["5432:5432"]
     volumes:
       - ../contracts/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ../contracts/db/seed-events.sql:/docker-entrypoint-initdb.d/02-seed-events.sql:ro
 
   kafka:
     image: apache/kafka:3.8.0

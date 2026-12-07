@@ -31,6 +31,7 @@ services:
     ports: !reset []
     volumes:
       - ../contracts/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ../contracts/db/seed-events.sql:/docker-entrypoint-initdb.d/02-seed-events.sql:ro
       - pgdata:/var/lib/postgresql/data
 
   grafana:

@@ -17,6 +17,7 @@
     "test": "npm test --workspaces --if-present",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d redis kafka postgres prometheus grafana",
     "infra:down": "docker compose -f infra/docker-compose.yml down",
+    "db:seed-events": "docker compose -f infra/docker-compose.yml exec -T postgres psql -q -U flashgate -d flashgate -v ON_ERROR_STOP=1 < contracts/db/seed-events.sql && docker compose -f infra/docker-compose.yml restart projector",
     "up": "docker compose -f infra/docker-compose.yml up --build",
     "down": "docker compose -f infra/docker-compose.yml down -v",
     "check:fifo": "node infra/scripts/check-fifo.mjs",
