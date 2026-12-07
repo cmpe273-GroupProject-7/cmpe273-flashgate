@@ -13,7 +13,28 @@ paths:
             application/json:
               schema:
                 type: object
-                properties: { eventId: { type: string }, available: { type: integer }, held: { type: integer }, sold: { type: integer } }
+                properties:
+                  eventId: { type: string }
+                  available: { type: integer }
+                  held: { type: integer }
+                  sold: { type: integer }
+                  sections:
+                    description: >-
+                      Per-section counts (#134), in the venue's display order; they add up to the totals except for
+                      seats without a section. Empty for events without sections.
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        tier: { type: string }
+                        priceCents: { type: integer }
+                        mapShapeId: { type: string, nullable: true, description: 'shape id in the venue SVG (#135)' }
+                        viewImage: { type: string, nullable: true, description: 'view-from-seat preview (#136)' }
+                        available: { type: integer }
+                        held: { type: integer }
+                        sold: { type: integer }
   /bookings/reserve:
     post:
       summary: Hold tickets (requires admission token; single use)

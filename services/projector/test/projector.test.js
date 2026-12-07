@@ -75,6 +75,20 @@ test('drift heals: wrong numbers in Redis are replaced by the next event', async
   assert.deepEqual(await counts(), truth);
 });
 
+test('per-section counts are written in the same HSET as the totals (#134)', async () => {
+  const sections = [
+    { id: `${eventId}:floor`, name: 'Floor', tier: 'Floor', priceCents: 12000, mapShapeId: 'floor', viewImage: null, available: 3, held: 1, sold: 6 },
+  ];
+  truth = { available: 3, held: 1, sold: 6, sections };
+  await applyBookingEvent(redis, makeEvent('booking-confirmed'), { count });
+  assert.deepEqual(await counts(), { available: 3, held: 1, sold: 6 });
+  assert.deepEqual(JSON.parse(await redis.hget(availabilityKey, 'sections')), sections);
+
+  truth = { available: 3, held: 1, sold: 6 };
+  await applyBookingEvent(redis, makeEvent('booking-created'), { count });
+  assert.equal(await redis.hget(availabilityKey, 'sections'), '[]', 'no sections overwrites old ones with []');
+});
+
 test('invalid event payload is rejected', async () => {
   await assert.rejects(
     applyBookingEvent(redis, {
@@ -100,12 +114,13 @@ test('start-up overwrites stale counts from Postgres (it no longer keeps old val
   await redis.hset(availabilityKey, 'available', 0, 'held', 0, 'sold', 500);
   const pool = {
     query: async () => ({
-      rows: [{ id: eventId, name: 'Test', venue: 'Hall', starts_at: new Date(), price_cents: 1000, available: 71, held: 0, sold: 429 }],
+      rows: [{ id: eventId, name: 'Test', venue: 'Hall', starts_at: new Date(), price_cents: 1000 }],
     }),
   };
+  truth = { available: 71, held: 0, sold: 429 };
   const listBefore = await redis.get('events:list');
   try {
-    assert.equal(await initializeReadModel(pool, redis), 1);
+    assert.equal(await initializeReadModel(pool, redis, { count }), 1);
     assert.deepEqual(await counts(), { available: 71, held: 0, sold: 429 });
   } finally {
     // events:list is shared with the running stack; put back what was there.

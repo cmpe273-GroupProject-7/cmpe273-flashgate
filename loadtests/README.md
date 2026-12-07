@@ -33,6 +33,19 @@ Metrics:
 
 Scope: waiting-room admission only; reservation, payment, and oversell verification are future work.
 
+## Sections and price tiers (#134)
+
+`full-flash-sale.js` can spread buyers over venue sections:
+
+    k6 run -e VUS=300 -e SECTION_IDS=evt-demo-1:floor,evt-demo-1:lower,evt-demo-1:upper loadtests/full-flash-sale.js
+
+Users are assigned to the listed sections round-robin, each reserve sends that `sectionId`, and every reserve is
+tagged `section:<id>`, so reserve latency can be split per tier (for example with `--out json`, or a threshold on
+`flash_reserve_latency_ms{section:evt-demo-1:floor}`, which also makes k6 print it in the summary).
+Without `SECTION_IDS` the reserve body is unchanged and takes seats from any section. Sending `sectionId` needs
+inventory's per-section holds from #134. The demo seed puts `evt-demo-1` seats GA-1..100 in Floor, GA-101..300 in
+Lower Bowl and GA-301..500 in Upper Bowl (`contracts/db/schema.sql`).
+
 ## Against the deployed AWS stack (#132)
 
 Run from a laptop, not the EC2 host. Seed a dedicated event on the host first so `evt-demo-1` is not sold out:
