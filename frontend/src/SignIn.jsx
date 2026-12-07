@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { requestLoginCode, verifyLoginCode } from './api'
+import { Icon, Spinner } from './ui'
 
-export default function SignIn({ eventId, onSignedIn, onCancel }) {
+export default function SignIn({ eventId, eventName, onSignedIn, onCancel }) {
   const [step, setStep] = useState('email')   // 'email' or 'code'
   const [email, setEmail] = useState('')
   const [code, setCode] = useState('')
@@ -57,9 +58,17 @@ export default function SignIn({ eventId, onSignedIn, onCancel }) {
   }
 
   return (
-    <section className="join-section">
-      <p className="eyebrow">SIGN IN TO JOIN</p>
-      <h2>Sign in to join {eventId}</h2>
+    <section className="signin-card card" aria-labelledby="signin-title">
+      <div className="status-icon status-brand"><Icon name={step === 'email' ? 'mail' : 'shield'} size={28} /></div>
+      <p className="eyebrow">Sign in to join</p>
+      <h2 id="signin-title">
+        {step === 'email' ? 'Sign in with your email' : 'Check your inbox'}
+      </h2>
+      <p className="lead">
+        {step === 'email'
+          ? <>We&apos;ll email you a 6-digit code to join the line for <strong>{eventName ?? eventId}</strong>. No password needed.</>
+          : <>We sent a 6-digit code to <strong>{email}</strong>.</>}
+      </p>
 
       {step === 'email' ? (
         <form onSubmit={handleSendCode} className="join-form">
@@ -71,36 +80,42 @@ export default function SignIn({ eventId, onSignedIn, onCancel }) {
             value={email}
             onChange={(event) => setEmail(event.target.value)}
             placeholder="you@example.com"
+            aria-invalid={Boolean(error)}
             required
           />
 
-          <button type="submit" disabled={busy}>
-            {busy ? 'Sending...' : 'Send code'}
+          {error && <p className="error-message" role="alert">{error}</p>}
+
+          <button type="submit" className="button-lg button-block" disabled={busy}>
+            {busy ? (<><Spinner /> Sending...</>) : 'Send code'}
           </button>
         </form>
       ) : (
         <form onSubmit={handleVerify} className="join-form">
-          <p>We sent a 6-digit code to {email}.</p>
-          {devCode && <p className="notice">Dev code: {devCode}</p>}
-          <label htmlFor="signin-code">Code</label>
+          {devCode && <p className="notice">Dev code: <code>{devCode}</code></p>}
+          <label htmlFor="signin-code">6-digit code</label>
           <input
             id="signin-code"
+            className="code-input"
             inputMode="numeric"
             autoComplete="one-time-code"
             maxLength={6}
             value={code}
             onChange={(event) => setCode(event.target.value)}
-            placeholder="123456"
+            placeholder="••••••"
+            aria-invalid={Boolean(error)}
             required
           />
 
-          <button type="submit" disabled={busy}>
-            {busy ? 'Signing in...' : 'Sign in'}
+          {error && <p className="error-message" role="alert">{error}</p>}
+
+          <button type="submit" className="button-lg button-block" disabled={busy}>
+            {busy ? (<><Spinner /> Signing in...</>) : 'Sign in and join'}
           </button>
 
           <button
             type="button"
-            className="secondary-button"
+            className="link-button"
             onClick={() => {
               setStep('email')
               setCode('')
@@ -113,10 +128,8 @@ export default function SignIn({ eventId, onSignedIn, onCancel }) {
         </form>
       )}
 
-      {error && <p className="error-message" role="alert">{error}</p>}
-
-      <button type="button" className="secondary-button" onClick={onCancel} disabled={busy}>
-        Cancel
+      <button type="button" className="ghost-button back-button" onClick={onCancel} disabled={busy}>
+        <Icon name="arrowLeft" size={16} /> Cancel
       </button>
     </section>
   )
