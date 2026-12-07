@@ -10,6 +10,36 @@ export const REDIS_URL = process.env.TEST_REDIS_URL ?? process.env.REDIS_URL ?? 
 const SCHEMA = readFileSync(new URL('../../../contracts/db/schema.sql', import.meta.url), 'utf8');
 
 /**
+ * Run schema.sql under the advisory lock all test helpers share. That lock keeps schema loads from overlapping, but
+ * other test files are reserving and releasing seats meanwhile, and the script's ALTER / CREATE INDEX statements lock
+ * tables one by one in one transaction. Locked in another order by a test, that is a deadlock, and Postgres then kills
+ * one side: the test's query fails, or the load does (CI on PR #171 hung after that). So the load gives way instead:
+ * a short lock_timeout (well under deadlock_timeout, 1s) makes it roll back, freeing what it holds, and try again.
+ * The script is idempotent, so retrying is safe.
+ */
+async function loadSchema(client) {
+  await client.query('SELECT pg_advisory_lock(273001)');
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await client.query('BEGIN');
+        await client.query("SET LOCAL lock_timeout = '100ms'");
+        await client.query(SCHEMA);
+        await client.query('COMMIT');
+        return;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        // 55P03 lock_not_available (our timeout), 40P01 deadlock: someone else was in the way; let them finish.
+        if (!['55P03', '40P01'].includes(err.code) || attempt >= 100) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 20 + Math.random() * 80));
+      }
+    }
+  } finally {
+    await client.query('SELECT pg_advisory_unlock(273001)').catch(() => {});
+  }
+}
+
+/**
  * Returns { pool, redis } with the schema loaded, or null if Postgres or Redis isn't reachable (tests then skip
  * instead of failing). Test files run in parallel, so the schema load takes the same advisory lock as inventory's.
  */
@@ -29,12 +59,15 @@ export async function tryConnect() {
     return null;
   }
   try {
-    await client.query('SELECT pg_advisory_lock(273001)');
-    await client.query(SCHEMA);
-  } finally {
-    await client.query('SELECT pg_advisory_unlock(273001)').catch(() => {});
+    await loadSchema(client);
+  } catch (err) {
+    // Close what is open, or the test file's process never exits and node --test hangs instead of failing.
     client.release();
+    redis.disconnect();
+    await pool.end();
+    throw err;
   }
+  client.release();
   return { pool, redis };
 }
 
