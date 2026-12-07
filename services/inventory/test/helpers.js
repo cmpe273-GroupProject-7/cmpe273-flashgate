@@ -22,12 +22,36 @@ export async function tryConnect({ max = 5 } = {}) {
   }
   try {
     await client.query('SELECT pg_advisory_lock(273001)');
-    await client.query(SCHEMA);
+    await loadSchema(client);
   } finally {
     await client.query('SELECT pg_advisory_unlock(273001)').catch(() => {});
     client.release();
   }
   return pool;
+}
+
+/**
+ * Load the schema while another test file may be writing. Its CREATE INDEX statements lock tickets before holds, but
+ * every inventory and booking transaction locks holds first, so loading it as-is can deadlock with them. Taking holds
+ * first, in a mode that waits for every transaction using it, puts the load in the same order: a writer it waits for
+ * never waits on it. Writers queue for the few milliseconds the load takes. A deadlock that still happens (another
+ * service's tests, say) aborts the whole load, which then runs again.
+ * @param {import('pg').PoolClient} client
+ */
+export async function loadSchema(client, schema = SCHEMA, attempts = 5) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await client.query('BEGIN');
+      const { rows: [{ present }] } = await client.query("SELECT to_regclass('holds') IS NOT NULL AS present");
+      if (present) await client.query('LOCK TABLE holds IN EXCLUSIVE MODE');
+      await client.query(schema);
+      await client.query('COMMIT');
+      return;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (err.code !== '40P01' || attempt >= attempts) throw err;
+    }
+  }
 }
 
 /** A fresh event with `tickets` AVAILABLE seats, so tests never touch each other or the demo seed. */
@@ -44,12 +68,24 @@ export async function seedEvent(pool, tickets) {
   return eventId;
 }
 
-export async function cleanup(pool, eventId) {
-  await pool.query('DELETE FROM outbox WHERE key IN (SELECT id::text FROM holds WHERE event_id = $1)', [eventId]);
-  await pool.query('DELETE FROM bookings WHERE hold_id IN (SELECT id FROM holds WHERE event_id = $1)', [eventId]);
-  await pool.query('DELETE FROM tickets WHERE event_id = $1', [eventId]);
-  await pool.query('DELETE FROM holds WHERE event_id = $1', [eventId]);
-  await pool.query('DELETE FROM events WHERE id = $1', [eventId]);
+/**
+ * Delete an event and everything under it. expireBatch in another test file expires holds of every event, so it can
+ * lock this event's holds and tickets in the other order and deadlock with a delete here; the deletes are safe to
+ * repeat, so a deadlock victim is retried.
+ */
+export async function cleanup(pool, eventId, attempts = 5) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await pool.query('DELETE FROM outbox WHERE key IN (SELECT id::text FROM holds WHERE event_id = $1)', [eventId]);
+      await pool.query('DELETE FROM bookings WHERE hold_id IN (SELECT id FROM holds WHERE event_id = $1)', [eventId]);
+      await pool.query('DELETE FROM tickets WHERE event_id = $1', [eventId]);
+      await pool.query('DELETE FROM holds WHERE event_id = $1', [eventId]);
+      await pool.query('DELETE FROM events WHERE id = $1', [eventId]);
+      return;
+    } catch (err) {
+      if (err.code !== '40P01' || attempt >= attempts) throw err;
+    }
+  }
 }
 
 /** Ticket counts by status, e.g. { AVAILABLE: 0, HELD: 500, SOLD: 0 }. */

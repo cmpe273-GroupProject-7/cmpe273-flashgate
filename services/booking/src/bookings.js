@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { withTransaction } from '@flashgate/common';
 
 /**
- * Booking commands (contracts/openapi/booking.yaml): reserve, pay, status.
+ * Booking commands (contracts/openapi/booking.yaml): reserve, pay, extend, status.
  *
  * Reserve = inventory hold over HTTP, then the `booking-created` outbox row in booking's own transaction.
  * The two cannot share one DB transaction (inventory commits the hold itself), so every id is derived from the
@@ -141,24 +141,44 @@ export class BookingService {
     return { status: 201, body, replayed: hold.replayed };
   }
 
-  /** POST /inventory/holds; maps inventory's answers onto booking's error codes. */
+  /** POST /inventory/holds. A 200 from inventory is a replay of an existing hold. */
   async #holdAtInventory({ eventId, userId, quantity, holdId }) {
+    const { status, body } = await this.#postToInventory('/inventory/holds', { eventId, userId, quantity, holdId, ttlSeconds: this.holdTtlSeconds });
+    return { ...body, replayed: status === 200 };
+  }
+
+  /** POST to inventory; maps its answers onto booking's error codes. Returns inventory's 200/201 status and body. */
+  async #postToInventory(path, payload) {
     let res;
     let body;
     try {
-      res = await fetch(`${this.inventoryUrl}/inventory/holds`, {
+      res = await fetch(`${this.inventoryUrl}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eventId, userId, quantity, holdId, ttlSeconds: this.holdTtlSeconds }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(this.inventoryTimeoutMs),
       });
       body = await res.json();
     } catch (err) {
       throw new BookingError(503, 'inventory_unavailable', err.name === 'TimeoutError' ? 'inventory timed out' : 'inventory unreachable');
     }
-    if (res.status === 201 || res.status === 200) return { ...body, replayed: res.status === 200 };
+    if (res.status === 201 || res.status === 200) return { status: res.status, body };
     if ([400, 404, 409].includes(res.status)) throw new BookingError(res.status, body.error ?? 'inventory_error', body.message);
     throw new BookingError(503, 'inventory_unavailable', `inventory answered ${res.status}`);
+  }
+
+  /**
+   * POST /bookings/{holdId}/extend ("Extend +60s", #141). Returns `{ status: 200, body: { holdId, status, expiresAt } }`.
+   * Needs the signed-in user (X-User-Id). Inventory extends only that user's HELD hold, once, and never one already
+   * past expiresAt; asking again returns the same expiresAt, so a retry is safe without an Idempotency-Key.
+   * @param {string} holdId
+   * @param {{ userId?: string }} req
+   */
+  async extend(holdId, { userId } = {}) {
+    if (typeof userId !== 'string' || !ID_RE.test(userId)) throw new BookingError(401, 'sign_in_required', 'sign in to extend a hold');
+    if (typeof holdId !== 'string' || !UUID_RE.test(holdId)) throw notFound(holdId);
+    const { body: hold } = await this.#postToInventory(`/inventory/holds/${holdId}/extend`, { userId });
+    return { status: 200, body: { holdId: hold.holdId, status: hold.status, expiresAt: hold.expiresAt }, replayed: false };
   }
 
   /**
@@ -213,11 +233,16 @@ export class BookingService {
     });
   }
 
-  /** GET /bookings/{holdId} -> `{ holdId, status }`. With `userId` (X-User-Id), only the owner sees it. */
+  /**
+   * GET /bookings/{holdId} -> `{ holdId, status, expiresAt }`. With `userId` (X-User-Id), only the owner sees it.
+   * expiresAt lets another open tab pick up the new deadline after "Extend +60s" (#141).
+   */
   async get(holdId, { userId } = {}) {
     if (typeof holdId !== 'string' || !UUID_RE.test(holdId)) throw notFound(holdId);
-    const { rows: [hold] } = await this.track('get_booking', () => this.pool.query('SELECT id, status, user_id FROM holds WHERE id = $1', [holdId]));
+    const { rows: [hold] } = await this.track('get_booking', () => this.pool.query(
+      'SELECT id, status, user_id, expires_at FROM holds WHERE id = $1', [holdId],
+    ));
     if (!hold || (userId && hold.user_id !== userId)) throw notFound(holdId);
-    return { holdId: hold.id, status: hold.status };
+    return { holdId: hold.id, status: hold.status, expiresAt: hold.expires_at.toISOString() };
   }
 }

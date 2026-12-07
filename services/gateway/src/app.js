@@ -11,6 +11,7 @@ const SERVICE = 'gateway';
  * Build the gateway HTTP app: the only way into booking (the edge proxy sends /bookings here), and the home of
  * passwordless sign-in (/auth/*, #77).
  * Reserve needs a valid, single-use admission token; pay and status use the holdId and are passed straight through.
+ * Extend (#141) needs a session, since only the hold's owner may extend it.
  * Separate from index.js so tests can inject Redis, a fake mailer and a stub booking service.
  * @param {{ redis: import('ioredis').Redis, secret: string, bookingUrl: string, bookingTimeoutMs?: number,
  *           sessionSecret?: string, sessionTtlSeconds?: number, cookieSecure?: boolean, mailer?: object,
@@ -169,6 +170,14 @@ export function buildApp({
   app.post('/bookings/:holdId/pay', handle(async (req, res) => {
     const user = bookingUser(req);
     await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}/pay`, { ...idempotencyHeader(req), ...user });
+  }));
+
+  // One-time "Extend +60s" (#141). Always needs a session, even without AUTH_REQUIRED: only the hold's owner may
+  // extend it, and without a session nobody is known to be the owner.
+  app.post('/bookings/:holdId/extend', handle(async (req, res) => {
+    const session = sessionOf(req);
+    if (!session) throw new GatewayError(401, 'sign_in_required', 'sign in to extend a hold');
+    await forward(req, res, `/bookings/${encodeURIComponent(req.params.holdId)}/extend`, { 'X-User-Id': session.sub });
   }));
 
   app.get('/bookings/:holdId', handle(async (req, res) => {

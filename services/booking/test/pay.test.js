@@ -127,7 +127,7 @@ test('with X-User-Id (signed in), only the owner can pay for or look at a hold; 
     assert.equal((await paymentEvents(holdId)).length, 0);
 
     const own = await call(stack.booking.base, 'GET', `/bookings/${holdId}`, { userId });
-    assert.deepEqual([own.status, own.body], [200, { holdId, status: 'HELD' }]);
+    assert.deepEqual([own.status, own.body.holdId, own.body.status], [200, holdId, 'HELD']);
     assert.equal((await pay(stack.booking.base, holdId, { paymentMethod: 'tok_visa' }, 'pay-owner', userId)).status, 202);
     const retry = await pay(stack.booking.base, holdId, { paymentMethod: 'tok_visa' }, 'pay-owner', mallory);
     assert.equal(retry.status, 404, "a replay is not a way around the check: mallory cannot see alice's payment either");

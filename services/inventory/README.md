@@ -50,6 +50,7 @@ error code or limit here changes without it.
 | GET | `/inventory/holds/{holdId}` | | `200` | `400 bad_request`, `404 hold_not_found` |
 | POST | `/inventory/holds/{holdId}/confirm` | `{ paymentId? }` | `200` (idempotent) | `400 bad_request`, `404 hold_not_found`, `409 hold_not_active` (released/expired), `409 hold_expired` |
 | POST | `/inventory/holds/{holdId}/release` | `{ reason?: PAYMENT_FAILED \| PAYMENT_TIMEOUT \| EXPIRED \| CANCELLED }` | `200` (idempotent) | `400 bad_request`, `404 hold_not_found`, `409 hold_confirmed` |
+| POST | `/inventory/holds/{holdId}/extend` | `{ userId }` (the owner) | `200` (idempotent: a second call changes nothing) | `400 bad_request`, `404 hold_not_found` (also someone else's hold), `409 hold_not_extendable` (not `HELD`), `409 hold_expired` |
 
 Hold / get / confirm return `{ holdId, eventId, userId, status, ticketIds, expiresAt }`. Confirm also writes the
 hold's single `bookings` row (`CONFIRMED`, `payment_id`) in the same transaction and adds `bookingId` and `paymentId`
@@ -58,6 +59,14 @@ to its response; a repeat confirm can fill in a missing `paymentId` but never re
 `inventory-released` payload); releasing again returns `ticketIds: []`. `ttlSeconds` defaults to `HOLD_TTL_SECONDS`;
 `idempotencyKey` (stored in `holds.idempotency_key`) defaults to `holdId`. Booking relies on that default: it derives
 `holdId` from the user and the client's `Idempotency-Key`, so a retried reserve always asks for the same hold.
+
+Extend ("Extend +60s", #141) locks the hold row, checks it belongs to `userId`, is `HELD` and is not past
+`expires_at`, then moves `expires_at` back by 60 s and sets `holds.extended_at`. A hold is extended once: calling
+again returns the hold with the same `expiresAt`. An expired hold is never revived, and a `PAYMENT_PENDING` hold is
+left to the saga. The expiry worker locks with `SKIP LOCKED`, so it either expires the hold first (extend then
+answers `409`) or skips it while extend runs and sees the new `expires_at` on its next pass. `holds.extended_at` is
+added at start-up if the database predates it (Postgres runs `schema.sql` only on an empty volume); nothing but
+extend reads it, so a failed start-up migration only delays extend, which retries it on first use.
 
 ```bash
 H=$(node -e "console.log(crypto.randomUUID())")
@@ -68,10 +77,11 @@ curl -s -XPOST localhost:3005/inventory/holds/$H/confirm
 
 ## Metrics
 `db_query_duration_seconds`, `db_query_errors_total`, `db_inflight_queries` (`contracts/metrics.md`, via
-`createDbMetrics`) with `operation` = `hold`, `get_hold`, `confirm`, `release`, `expire_batch`. Business outcomes (`sold_out`,
+`createDbMetrics`) with `operation` = `hold`, `get_hold`, `confirm`, `release`, `extend`, `expire_batch`. Business outcomes (`sold_out`,
 `hold_not_found`, ...) are **not** DB errors, so a sell-out does not look like DB distress to admission's backpressure.
 `inventory_hold_requests_total{outcome}` counts `held`, `replayed`, `sold_out`, `bad_request`, ...;
-`inventory_holds_expired_total` counts holds the worker expired.
+`inventory_holds_expired_total` counts holds the worker expired; `inventory_hold_extensions_total{outcome}` counts
+`extended` and `replayed` extensions.
 
 Env: `PORT` (3005), `DATABASE_URL`, `PG_POOL_MAX` (10), `PG_CONNECT_TIMEOUT_MS` (5000), `HOLD_TTL_SECONDS` (300),
 `EXPIRY_INTERVAL_MS` (1000), `EXPIRY_BATCH_SIZE` (100).

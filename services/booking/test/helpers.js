@@ -4,6 +4,7 @@ import { Redis } from 'ioredis';
 import { createPool, DEFAULT_DATABASE_URL } from '@flashgate/common';
 import { buildApp } from '../src/app.js';
 import { buildApp as buildInventory } from '../../inventory/src/app.js';
+import { loadSchema as loadSchemaSafely } from '../../inventory/test/helpers.js';
 
 export const DATABASE_URL = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
 export const REDIS_URL = process.env.TEST_REDIS_URL ?? process.env.REDIS_URL ?? 'redis://localhost:6379';
@@ -30,13 +31,16 @@ export async function tryConnect() {
   }
   try {
     await client.query('SELECT pg_advisory_lock(273001)');
-    await client.query(SCHEMA);
+    await loadSchema(client);
   } finally {
     await client.query('SELECT pg_advisory_unlock(273001)').catch(() => {});
     client.release();
   }
   return { pool, redis };
 }
+
+/** Same load as inventory's tests: holds locked first, so it cannot deadlock with another file's writes. */
+const loadSchema = (client) => loadSchemaSafely(client, SCHEMA);
 
 /** A fresh event with `tickets` seats at `priceCents`; `tag` keeps user ids and Redis keys unique per test. */
 export async function seedEvent(pool, { tickets = 10, priceCents = 5000 } = {}) {

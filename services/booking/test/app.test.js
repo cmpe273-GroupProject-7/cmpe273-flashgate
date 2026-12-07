@@ -28,10 +28,10 @@ test('GET /bookings/{holdId} follows the hold: HELD -> PAYMENT_PENDING; unknown 
   if (skipIfDown(t)) return;
   const ev = await seedEvent(deps.pool);
   try {
-    const { body: { holdId } } = await reserve(stack.booking.base, { eventId: ev.eventId, userId: ev.user('alice'), quantity: 1 }, 'k-status');
-    assert.deepEqual(await getStatus(stack.booking.base, holdId), { status: 200, body: { holdId, status: 'HELD' } });
+    const { body: { holdId, expiresAt } } = await reserve(stack.booking.base, { eventId: ev.eventId, userId: ev.user('alice'), quantity: 1 }, 'k-status');
+    assert.deepEqual(await getStatus(stack.booking.base, holdId), { status: 200, body: { holdId, status: 'HELD', expiresAt } });
     await pay(stack.booking.base, holdId, { paymentMethod: 'tok_visa' }, 'k-pay');
-    assert.deepEqual((await getStatus(stack.booking.base, holdId)).body, { holdId, status: 'PAYMENT_PENDING' });
+    assert.deepEqual((await getStatus(stack.booking.base, holdId)).body, { holdId, status: 'PAYMENT_PENDING', expiresAt });
 
     for (const id of [randomUUID(), 'nope']) {
       const missing = await getStatus(stack.booking.base, id);

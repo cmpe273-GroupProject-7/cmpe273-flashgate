@@ -33,18 +33,26 @@ and returns `202` again (even after the saga confirmed the hold); any other key 
 `payload.idempotencyKey` is the client's key as sent, which payment uses to dedupe charges, so clients should use
 unique keys (UUIDs).
 
-**Status** (`GET /bookings/{holdId}`) returns `{ holdId, status }` from `holds`.
+**Extend** (`POST /bookings/{holdId}/extend`, #141): the one-time "Extend +60s". Needs `X-User-Id` (the gateway
+sends it only with a session) and calls `POST /inventory/holds/{holdId}/extend` with that user, which extends only
+the owner's `HELD`, unexpired hold, once. Returns `200 { holdId, status, expiresAt }`; asking again returns the same
+`expiresAt`, so no `Idempotency-Key` is needed. A reserve replayed from the Redis cache still shows the original
+`expiresAt`; status has the current one.
+
+**Status** (`GET /bookings/{holdId}`) returns `{ holdId, status, expiresAt }` from `holds`, so a second tab can
+pick up an extended deadline.
 
 | Endpoint | Success | Errors |
 |---|---|---|
 | `POST /bookings/reserve` | `201` (also for a replay) | `400 bad_request`, `404 event_not_found`, `409 sold_out` / `idempotency_key_conflict` / `hold_not_active`, `503 inventory_unavailable` |
 | `POST /bookings/{holdId}/pay` | `202` (also for a same-key retry) | `400 bad_request`, `404 hold_not_found`, `409 hold_not_payable` / `hold_expired` |
+| `POST /bookings/{holdId}/extend` | `200` (also when already extended) | `401 sign_in_required`, `404 hold_not_found`, `409 hold_not_extendable` / `hold_expired`, `503 inventory_unavailable` |
 | `GET /bookings/{holdId}` | `200` | `404 hold_not_found` |
 
 ## Metrics
 `db_query_duration_seconds`, `db_query_errors_total`, `db_inflight_queries` (`contracts/metrics.md`) with
 `operation` = `reserve_txn`, `pay_txn`, `get_booking`; sold out, conflicts and other business outcomes are not DB
-errors. `booking_requests_total{action,outcome}` counts reserve/pay results (`created`, `replayed`, `sold_out`, ...).
+errors. `booking_requests_total{action,outcome}` counts reserve/pay/extend results (`created`, `replayed`, `sold_out`, ...).
 
 Env: `PORT` (3004), `DATABASE_URL`, `REDIS_URL`, `INVENTORY_URL` (`http://localhost:3005`; compose sets
 `http://inventory:3005`), `HOLD_TTL_SECONDS` (300), `INVENTORY_TIMEOUT_MS` (3000), `IDEMPOTENCY_TTL_SECONDS` (86400).
