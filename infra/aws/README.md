@@ -60,6 +60,9 @@ Parameters you don't pass keep their current values, and only the role changes; 
   `--parameter-overrides InstanceType=m7i-flex.xlarge`). The Elastic IP and URL stay the same.
 - **Custom domain:** point an A record at the Elastic IP, add `CUSTOM_DOMAIN=tickets.example.com` to
   `/opt/flashgate/shared/.env`, and redeploy.
+- **Admins (create events from the site, #169):** add `ADMIN_EMAILS=you@example.com,other@example.com` to
+  `/opt/flashgate/shared/.env`, then redeploy (or `docker compose ... up -d gateway`). Sign in with one of those
+  emails and an **Admin** button appears in the header. Real email codes need `SMTP_URL` set too.
 
 ## Tear down (after the demo)
 

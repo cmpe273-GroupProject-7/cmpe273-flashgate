@@ -125,7 +125,7 @@ test('/auth/me reports the signed-in user, and 401 without a valid session', asy
   const cookie = cookieFrom(await verify(email, code));
   const me = await fetch(`${gateway.base}/auth/me`, { headers: { Cookie: cookie } });
   assert.equal(me.status, 200);
-  assert.deepEqual(await me.json(), { userId: userIdForEmail(email), email });
+  assert.deepEqual(await me.json(), { userId: userIdForEmail(email), email, isAdmin: false });
 
   for (const headers of [{}, { Cookie: 'fg_session=forged' },
     { Cookie: `fg_session=${signTestSession({ email, secret: 'some-other-secret' })}` },

@@ -1,6 +1,7 @@
 import { createApp, createDbMetrics, log } from '@flashgate/common';
 import { InventoryStore, InventoryError } from './store.js';
 import { HoldExpirer } from './expirer.js';
+import { createEvent } from './events.js';
 
 const SERVICE = 'inventory';
 
@@ -66,6 +67,14 @@ export function buildApp({ pool, holdTtlSeconds = 300, expiryIntervalMs, expiryB
   app.post('/inventory/holds/:holdId/release', handle(async (req, res) => {
     const { replayed, ...body } = await store.release(req.params.holdId, { reason: req.body?.reason });
     res.json(body);
+  }));
+
+  // Admin event creation (#169), called by the gateway after its admin check:
+  // { id?, name, venue, startsAt, priceCents, seats } -> 201 event, 400 bad_request, 409 event_exists
+  app.post('/inventory/events', handle(async (req, res) => {
+    const event = await createEvent(pool, req.body ?? {});
+    log(SERVICE, 'info', 'event created', { eventId: event.id, seats: event.seats });
+    res.status(201).json(event);
   }));
 
   return { app, store, expirer };

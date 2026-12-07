@@ -8,7 +8,7 @@ import {
   startWithCleanup,
 } from '@flashgate/common';
 import { applyBookingEvent } from './projector.js';
-import { initializeReadModel } from './bootstrap.js';
+import { initializeReadModel, refreshEvent } from './bootstrap.js';
 import { ensureSectionsSchema } from './schema.js';
 
 const SERVICE = 'projector';
@@ -37,6 +37,20 @@ async function main() {
 
     const eventCount = await initializeReadModel(pool, redis);
     log(SERVICE, 'info', 'read model initialized', { eventCount });
+
+    // Internal only (not routed by the edge proxy): the gateway calls this after an admin creates an event (#169),
+    // so the new event is listed and joinable without restarting the projector.
+    app.post('/read-model/events/:eventId/refresh', async (req, res) => {
+      try {
+        const eventCount = await refreshEvent(pool, redis, req.params.eventId);
+        if (eventCount === null) return res.status(404).json({ error: 'event_not_found' });
+        log(SERVICE, 'info', 'event added to read model', { eventId: req.params.eventId, eventCount });
+        res.json({ eventId: req.params.eventId, eventCount });
+      } catch (err) {
+        log(SERVICE, 'error', 'refresh failed', { message: err.message });
+        res.status(500).json({ error: 'internal_error' });
+      }
+    });
 
     consumer = await startIdempotentConsumer({
       groupId: SERVICE,
