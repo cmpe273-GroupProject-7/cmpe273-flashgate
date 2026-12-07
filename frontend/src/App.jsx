@@ -4,6 +4,7 @@ import WaitingRoom from './WaitingRoom'
 import Checkout from './Checkout'
 import BookingResult from './BookingResult'
 import SignIn from './SignIn'
+import SeatMap from './SeatMap'
 import { formatEventDate, formatPrice } from './format'
 import { Icon, Logo, Spinner } from './ui'
 import './App.css'
@@ -518,6 +519,10 @@ export default function App() {
                 )}
               </div>
             </section>
+
+            {selectedEvent && (
+              <SeatMap eventId={String(selectedEvent.eventId ?? selectedEvent.id)} eventName={selectedEvent.name} />
+            )}
 
             <section className="join-section card" ref={joinRef} aria-labelledby="join-title">
               <div className="join-copy">
