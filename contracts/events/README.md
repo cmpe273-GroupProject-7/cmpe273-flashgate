@@ -37,4 +37,6 @@ Every message uses this envelope; `payload` is defined per topic in the sibling 
 
 A hold still `HELD` past `expires_at` is released by the expiry worker (`inventory-released`, reason `EXPIRED`). A `PAYMENT_PENDING` hold is never expired by the worker; the saga owns it and releases it on `payment-failed` (reason `PAYMENT_FAILED`). On its own payment timeout the saga first asks payment to cancel, while the seats stay held: if the cancel wins, the saga releases the hold (reason `PAYMENT_TIMEOUT`); if payment had already succeeded before its deadline, the saga confirms instead. Payment never completes a charge after the deadline, so a late payment cannot charge someone whose seats were given away.
 
+`booking-created.queueToken` (optional, added after v1) is the waiting-room queue token from the admission token's `qt` claim. The saga uses it to call `POST /admission/release` once the booking is confirmed or released, so the next person in line is admitted without waiting for the slot to time out (#117). Events without it are fine: that slot times out by itself.
+
 Release reasons the saga sends in the `/release` body (copied by inventory into `inventory-released.reason`): `PAYMENT_FAILED`, `PAYMENT_TIMEOUT`. `userId` on `payment-*` and `inventory-released` is optional and lets notification address the user.
