@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import client from 'prom-client';
-import { createKafka, createPool, startIdempotentConsumer, backoffMs } from '../src/index.js';
+import { createKafka, createPool, startIdempotentConsumer, backoffMs, ensureTopics } from '../src/index.js';
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL ?? 'postgres://flashgate:flashgate@localhost:5432/flashgate';
 const BROKERS = process.env.TEST_KAFKA_BROKERS ?? process.env.KAFKA_BROKERS ?? 'localhost:29092';
@@ -101,10 +101,7 @@ const attemptsRow = async (groupId, eventId) =>
 /** Reads everything that lands in `<topic>.dlq` (value + headers as strings). */
 async function dlqReader(topic) {
   const got = [];
-  const a = kafka.admin();
-  await a.connect();
-  await a.createTopics({ waitForLeaders: true, topics: [{ topic: `${topic}.dlq` }] });
-  await a.disconnect();
+  await ensureTopics(kafka, [{ topic: `${topic}.dlq`, partitions: 1 }]);
   const c = kafka.consumer({ groupId: `dlq-reader-${randomUUID()}` });
   await c.connect();
   await c.subscribe({ topics: [`${topic}.dlq`], fromBeginning: true });

@@ -1,5 +1,6 @@
 import { createApp, log } from '@flashgate/common';
 import { runDue, releaseSlots, httpClient, readConfig, createChargeLimiter } from './saga.js';
+import { createOversellCheck } from './oversell.js';
 
 const SERVICE = 'saga';
 
@@ -8,7 +9,10 @@ const SERVICE = 'saga';
  * shared idempotent-consumer helper (S2) and `handleEvent`. Separate from index.js so tests can inject a pool and
  * fake payment / inventory / admission URLs.
  */
-export function buildApp({ pool, paymentUrl, inventoryUrl, admissionUrl = 'http://admission:3002', config = readConfig({}), pollIntervalMs = 200, errorBackoffMs = 1000, batchSize = 20 }) {
+export function buildApp({
+  pool, paymentUrl, inventoryUrl, admissionUrl = 'http://admission:3002', config = readConfig({}), pollIntervalMs = 200,
+  errorBackoffMs = 1000, batchSize = 20, oversellView = 'grafana.oversell', oversellCacheMs = 30_000,
+}) {
   const { app, registry, client } = createApp(SERVICE);
 
   const outcomes = new client.Counter({
@@ -57,6 +61,31 @@ export function buildApp({ pool, paymentUrl, inventoryUrl, admissionUrl = 'http:
         "SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(updated_at)), 0)::float AS s FROM saga_state WHERE status IN ('PAYMENT_PENDING','CANCELLING')",
       );
       this.set(rows[0].s);
+    },
+  });
+
+  // Oversell (#118): the sale dashboard's definition, read from Postgres at most every 30 s. While the view cannot be
+  // read, oversell_check_ok is 0 and oversold_seats has no values (unknown, not 0).
+  const oversell = createOversellCheck({
+    pool, view: oversellView, cacheMs: oversellCacheMs, log: (level, msg, extra) => log(SERVICE, level, msg, extra),
+  });
+  new client.Gauge({
+    name: 'oversold_seats',
+    help: 'Seats paid for but not sold to the buyer, plus seats sold beyond capacity, per event (grafana.oversell); must be 0',
+    labelNames: ['event'],
+    registers: [registry],
+    async collect() {
+      const { events } = await oversell.read();
+      this.reset();
+      for (const e of events) this.set({ event: e.eventId }, e.oversold);
+    },
+  });
+  new client.Gauge({
+    name: 'oversell_check_ok',
+    help: '1 if the last oversell check could read grafana.oversell, 0 if not (oversold_seats is then unknown)',
+    registers: [registry],
+    async collect() {
+      this.set((await oversell.read()).ok ? 1 : 0);
     },
   });
 

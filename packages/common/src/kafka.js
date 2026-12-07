@@ -95,6 +95,26 @@ export async function createConsumer(groupId, { kafka = createKafka(groupId), fr
 /** Partitions for the event topics: up to this many copies of a consumer (e.g. 2 sagas) can work at once. */
 export const DEFAULT_PARTITIONS = 3;
 
+// Metadata answers Kafka gives for a moment after a topic is created or grown, before every part of the broker
+// knows the new partitions. Asking again shortly after gets the real answer.
+const METADATA_NOT_READY = new Set(['UNKNOWN_TOPIC_OR_PARTITION', 'LEADER_NOT_AVAILABLE']);
+const errorType = (err) => err?.type ?? err?.originalError?.type ?? err?.cause?.type;
+
+/**
+ * Runs `fetch` again every `stepMs` while Kafka says the topic metadata is not ready yet, for at most `waitMs`.
+ * Any other error, or still not ready after `waitMs`, is thrown.
+ */
+export async function retryMetadata(fetch, { waitMs = 5000, stepMs = 100, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (let waited = 0; ; waited += stepMs) {
+    try {
+      return await fetch();
+    } catch (err) {
+      if (!METADATA_NOT_READY.has(errorType(err)) || waited >= waitMs) throw err;
+      await sleep(stepMs);
+    }
+  }
+}
+
 /**
  * Makes sure each topic exists with at least `partitions` partitions, and waits for leaders. Safe on every
  * restart and from several services starting at once:
@@ -121,9 +141,14 @@ export async function ensureTopics(kafka, specs, {
   await admin.connect();
   try {
     // Already-existing topics are skipped by Kafka (kafkajs returns false instead of throwing).
-    await admin.createTopics({ waitForLeaders: true, topics: [...want].map(([topic, numPartitions]) => ({ topic, numPartitions })) });
-    const counts = async () => new Map((await admin.fetchTopicMetadata({ topics: [...want.keys()] })).topics
-      .map((t) => [t.name, t.partitions.length]));
+    // No waitForLeaders: kafkajs's own wait only retries LEADER_NOT_AVAILABLE and gives up on the "does not host
+    // this topic-partition" answer a broker can give right after a create. The metadata read below waits for
+    // leaders instead (kafkajs throws while any partition has none) and retries both answers.
+    await admin.createTopics({ waitForLeaders: false, topics: [...want].map(([topic, numPartitions]) => ({ topic, numPartitions })) });
+    // Right after a create or a grow, Kafka can briefly answer "does not host this topic-partition": ask again.
+    const counts = async () => new Map((await retryMetadata(
+      () => admin.fetchTopicMetadata({ topics: [...want.keys()] }), { waitMs: metadataWaitMs },
+    )).topics.map((t) => [t.name, t.partitions.length]));
     const short = (have) => [...want].filter(([topic, count]) => (have.get(topic) ?? 0) < count);
     const grow = short(await counts());
     if (grow.length > 0) {

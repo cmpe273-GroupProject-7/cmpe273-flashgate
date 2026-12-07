@@ -1,7 +1,7 @@
-% Juilee's subsection of section V (Implementation) of the IEEE report, #78, plus the D4 paragraph for the evaluation.
+% Juilee's subsection of section V (Implementation) of the IEEE report, #78, including drill D4 (Table tab:drills points here).
 % LaTeX copy of implementation-booking-path.md (converted by hand). Keep the two in sync.
 % In the IEEEtran main file (with \usepackage{graphicx,booktabs,url} from architecture-integration.tex), put
-% \input{implementation-booking-path} inside section V, and paste the D4 paragraph next to D1--D3.
+% \input{implementation-booking-path} inside section V.
 % Merge the bibliography below into the report's single thebibliography (keys j1..j3, after r1..r9).
 
 \subsection{Booking path: gateway, booking and inventory}\label{sec:booking-path}
@@ -92,7 +92,22 @@ booking replays the original hold. So a malformed or mismatched request can neve
 lost response can always be retried. The token stops at the gateway; booking receives the key and the token's
 \texttt{seq} for the FIFO check.
 
-\subsubsection{Expiry and metrics}
+\subsubsection{Sign-in: reservations bound to a person}
+
+Without sign-in, the user id is whatever the client sends, so an admission token that leaks (copied out of a browser,
+say) can be spent by someone else. The gateway therefore signs users in without a password. \texttt{POST\ /auth/code}
+emails a 6-digit code drawn with \texttt{crypto.randomInt} and keeps only its HMAC in Redis, for 10~minutes. One Lua
+script applies every limit atomically: one code per address every 30~s, five per hour, and 20 requests per client
+address per 10~minutes. \texttt{POST\ /auth/verify} compares and burns the code in one script, so a code works once and
+the fifth wrong guess burns it, even when the guesses arrive in parallel. Success sets a session cookie: an HS256 JWT
+\cite{r9} that is \texttt{HttpOnly} and \texttt{SameSite=Lax} (and \texttt{Secure} on AWS), valid for 12~h.
+
+Ingress then queues the signed-in user and ignores the user id in the body, and the gateway replaces the body's user id
+with the session's before the token check. A token issued to someone else fails the user check with \texttt{403} and is
+\textbf{not} burned, and booking answers \texttt{404} for another user's hold on Pay and status. Sign-in is optional by
+default (\texttt{AUTH\_REQUIRED=false}), so the load test and the drills run unchanged; one variable makes it mandatory.
+
+\subsubsection{Expiry, metrics and alerts}
 
 Every inventory instance runs an expiry worker. Every second it takes up to 100 \texttt{HELD} holds past
 \texttt{expires\_at}, oldest first, with \texttt{FOR\ UPDATE\ SKIP\ LOCKED}, and releases them with reason
@@ -103,9 +118,19 @@ Booking and inventory time every transaction and export the DB latency, error an
 backpressure reads (Section~III-D). A \texttt{sold\_out} rolls its transaction back but is \textbf{not} counted as a DB
 error; otherwise a sell-out would look like database trouble and slow admission at the busiest moment.
 
+The path is also watched end to end. A row of the Grafana overview follows a reservation through it: the gateway's
+token checks by outcome and its failed calls to booking, booking's reserve and Pay outcomes with holds created and
+payments started, and inventory's hold outcomes and expired holds. Each booking-path alert (booking 5xx, gateway cannot
+reach booking, slow or failing DB queries) links to a runbook with the first checks to make. We added one alert for a
+failure that returns \texttt{401}s rather than 5xx: an \texttt{ADMISSION\_SECRET} rotated on admission but not on the
+gateway refuses every admitted user, and no 5xx alert notices. It fires when more than half of the token checks fail,
+with a traffic floor so a few forged tokens on an idle system do not page anyone; \texttt{promtool} unit tests check
+both cases. The internal inventory API is specified in OpenAPI, and a test fails if its routes, error codes or limits
+drift from the code.
+
 \subsubsection{Testing}
 
-The three services have 45 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
+The three services have 73 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
 inventory, and one goes through the real gateway. The key ones:
 
 \begin{itemize}
@@ -116,6 +141,9 @@ inventory, and one goes through the real gateway. The key ones:
 \item \textbf{Idempotency:} 20 concurrent reserves with one key give one hold and one event; a crash between hold and
   event is repaired by the retry; 10 concurrent Pays start one payment; 50 concurrent reserves with one token reach
   booking once.
+\item \textbf{Sign-in:} parallel wrong guesses never get more than five tries at one code, a spoofed
+  \texttt{X-Forwarded-For} does not escape the per-address limit, and another user's admission token is refused without
+  being burned.
 \end{itemize}
 
 Each guard was also removed on purpose to check that the tests catch it. Without \texttt{SKIP\ LOCKED} row locking, all
@@ -136,8 +164,9 @@ Each guard was also removed on purpose to check that the tests catch it. Without
   is future work.
 \end{itemize}
 
-% ---- For the evaluation: paste next to the D1--D3 paragraphs ----
-\textbf{D4, abandon a checkout.} On the full Docker stack, a user reserved 2 seats through the waiting room and never
+\subsubsection{Drill D4: abandon a checkout}\label{sec:d4}
+
+On the full Docker stack, a user reserved 2 seats through the waiting room and never
 paid, with holds shortened to 20~s. In 2 of 2 runs, all 30 checks passed:
 
 \begin{itemize}

@@ -195,6 +195,38 @@ test('controller pauses at the in-flight cap and resumes when slots free up', as
   } finally { await cleanup(redis, eventId); }
 });
 
+test('an event with nobody waiting and nobody admitted leaves the rounds; a new join brings it back (#117)', async (t) => {
+  if (skipIfNoRedis(t)) return;
+  const eventId = uniqueEvent();
+  try {
+    let clock = 0;
+    const admitter = new Admitter(redis, { secret });
+    admitter.discoverEvents = async () => ((await admitter.depth(eventId)) > 0 ? [eventId] : []); // only this test's event
+    const c = new AdmissionController(admitter, { rate: 10, discoverEveryMs: 0, now: () => clock });
+    const { joined } = await fill(eventId, 2);
+    clock += 1000;
+    assert.equal(await c.tick(), 2);
+    assert.ok(c.events.has(eventId), 'kept while users hold slots');
+    for (const j of joined) await admitter.release(eventId, j.queueToken);
+    clock += 1000;
+    await c.tick();
+    assert.ok(!c.events.has(eventId), 'dropped: nobody waiting, nobody admitted');
+    await new WaitingRoomQueue(redis).join(eventId, 'late-user'); // a new person (fill() reuses user-1..n)
+    clock += 1000;
+    assert.equal(await c.tick(), 1, 'a new join brings it back');
+  } finally { await cleanup(redis, eventId); }
+});
+
+test('events named in ADMISSION_EVENTS are never dropped', async (t) => {
+  if (skipIfNoRedis(t)) return;
+  const eventId = uniqueEvent();
+  try {
+    const c = new AdmissionController(new Admitter(redis, { secret }), { rate: 10, events: [eventId], now: () => 1000 });
+    await c.tick();
+    assert.ok(c.events.has(eventId));
+  } finally { await cleanup(redis, eventId); }
+});
+
 // ---------- HTTP ----------
 
 test('POST /admission/release validates input and frees a lease', async (t) => {

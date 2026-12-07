@@ -90,6 +90,8 @@ Live drill (real inventory, booking, payment, outbox-publisher, two saga copies,
 | `saga_in_progress` | gauge | bookings whose payment is still being handled (from the table) |
 | `saga_charges_unsent` | gauge | charges payment hasn't accepted yet: grows while payment is down (alert) |
 | `saga_oldest_in_progress_seconds` | gauge | age of the oldest booking in progress: alert if it keeps growing |
+| `oversold_seats{event}` | gauge | oversold seats per event from the sale dashboard's view `grafana.oversell` (read at most every 30 s); must be 0, `OversellDetected` pages above 0 (#118) |
+| `oversell_check_ok` | gauge | 1 if that view could be read; 0 means `oversold_seats` is unknown (view not created yet by `grafana-db-init`, or Postgres failing) |
 | consumer metrics | | `dlq_messages_total`, `consumer_*` from the shared consumer (S2) |
 
 ## Known limitations

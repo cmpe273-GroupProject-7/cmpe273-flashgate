@@ -5,7 +5,11 @@ export default function Checkout({ eventId, userId, admissionToken, onPaymentSta
   const [quantity, setQuantity] = useState(1)
   const [paymentMethod, setPaymentMethod] = useState('tok_visa')
   const [hold, setHold] = useState(null)
-  const [reserveKey, setReserveKey] = useState(() => crypto.randomUUID())
+  // One reserve key for this whole checkout (#119). The admission token is bound to the key that first used it, so a
+  // new key after a failed try (sold out, service busy) would be refused with token_already_used and the user would
+  // lose their turn. Booking keeps only successful reservations, so the same key may be tried again, even with a
+  // different number of tickets, and a retry after a lost reply returns the same hold instead of a second one.
+  const [reserveKey] = useState(() => crypto.randomUUID())
   const [paymentKey] = useState(() => crypto.randomUUID())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -27,7 +31,9 @@ export default function Checkout({ eventId, userId, admissionToken, onPaymentSta
       )
       setHold(result)
     } catch (err) {
-      if (err.code === 'token_expired') {
+      if (err.code === 'sold_out') {
+        setError('Not enough tickets left for that many. Choose fewer tickets and try again.')
+      } else if (err.code === 'token_expired') {
         setError('Your admission token has expired. Please return to events and join the waiting room again.')
       } else if (err.code === 'sign_in_required') {
         setError('Your sign-in has expired. Please return to events and join again.')
@@ -61,7 +67,6 @@ export default function Checkout({ eventId, userId, admissionToken, onPaymentSta
 
   function handleQuantityChange(event) {
     setQuantity(Number(event.target.value))
-    setReserveKey(crypto.randomUUID())
   }
 
   return (

@@ -1,7 +1,7 @@
 # Report section: Implementation of the booking path (gateway, booking, inventory) (#78)
 
 > **Owner:** Juilee. This is Juilee's subsection of section V (Implementation, one subsection per slice) of the IEEE
-> report (#78), plus the D4 drill paragraph for the evaluation, to paste next to D1–D3. Section III-E/F gives the
+> report (#78), including drill D4, which the evaluation's drill table points to. Section III-E/F gives the
 > overview; this subsection adds the details. Citations `[j1]`–`[j3]` are new: merge them into the report's single
 > reference list (after `architecture-integration.md`'s `[r1]`–`[r9]`) and renumber.
 > The same text in LaTeX is in `implementation-booking-path.tex`.
@@ -70,7 +70,22 @@ different key gets `409 token_already_used`; the same key is forwarded and booki
 malformed or mismatched request can never burn the real user's token, and a lost response can always be retried.
 The token stops at the gateway; booking receives the key and the token's `seq` for the FIFO check.
 
-### 4) Expiry and metrics
+### 4) Sign-in: reservations bound to a person
+
+Without sign-in, the user id is whatever the client sends, so an admission token that leaks (copied out of a browser,
+say) can be spent by someone else. The gateway therefore signs users in without a password. `POST /auth/code` emails
+a 6-digit code drawn with `crypto.randomInt` and keeps only its HMAC in Redis, for 10 minutes. One Lua script applies
+every limit atomically: one code per address every 30 s, five per hour, and 20 requests per client address per 10
+minutes. `POST /auth/verify` compares and burns the code in one script, so a code works once and the fifth wrong
+guess burns it, even when the guesses arrive in parallel. Success sets a session cookie: an HS256 JWT [r9] that is
+`HttpOnly` and `SameSite=Lax` (and `Secure` on AWS), valid for 12 h.
+
+Ingress then queues the signed-in user and ignores the user id in the body, and the gateway replaces the body's user
+id with the session's before the token check. A token issued to someone else fails the user check with `403` and is
+**not** burned, and booking answers `404` for another user's hold on Pay and status. Sign-in is optional by default
+(`AUTH_REQUIRED=false`), so the load test and the drills run unchanged; one variable makes it mandatory.
+
+### 5) Expiry, metrics and alerts
 
 Every inventory instance runs an expiry worker. Every second it takes up to 100 `HELD` holds past `expires_at`, oldest
 first, with `FOR UPDATE SKIP LOCKED`, and releases them with reason `EXPIRED`, so replicas share the work and skip
@@ -81,9 +96,19 @@ Booking and inventory time every transaction and export the DB latency, error an
 backpressure reads (Section III-D). A `sold_out` rolls its transaction back but is **not** counted as a DB error;
 otherwise a sell-out would look like database trouble and slow admission at the busiest moment.
 
-### 5) Testing
+The path is also watched end to end. A row of the Grafana overview follows a reservation through it: the gateway's
+token checks by outcome and its failed calls to booking, booking's reserve and Pay outcomes with holds created and
+payments started, and inventory's hold outcomes and expired holds. Each booking-path alert (booking 5xx, gateway
+cannot reach booking, slow or failing DB queries) links to a runbook with the first checks to make. We added one alert
+for a failure that returns `401`s rather than 5xx: an `ADMISSION_SECRET` rotated on admission but not on the gateway
+refuses every admitted user, and no 5xx alert notices. It fires when more than half of the token checks fail, with a
+traffic floor so a few forged tokens on an idle system do not page anyone; `promtool` unit tests check both cases.
+The internal inventory API is specified in OpenAPI, and a test fails if its routes, error codes or limits drift from
+the code.
 
-The three services have 45 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
+### 6) Testing
+
+The three services have 73 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
 inventory, and one goes through the real gateway. The key ones:
 
 - **No oversell:** 1000 parallel holds through 4 inventory instances (separate connection pools) on 500 seats.
@@ -92,12 +117,14 @@ inventory, and one goes through the real gateway. The key ones:
   expire each exactly once.
 - **Idempotency:** 20 concurrent reserves with one key give one hold and one event; a crash between hold and event is
   repaired by the retry; 10 concurrent Pays start one payment; 50 concurrent reserves with one token reach booking once.
+- **Sign-in:** parallel wrong guesses never get more than five tries at one code, a spoofed `X-Forwarded-For` does
+  not escape the per-address limit, and another user's admission token is refused without being burned.
 
 Each guard was also removed on purpose to check that the tests catch it. Without `SKIP LOCKED` row locking, all 1000
 holds "succeeded"; without the worker's lock, 200 holds were expired 580 times; with random hold ids, or without
 `ON CONFLICT DO NOTHING`, the retry tests failed.
 
-### 6) Trade-offs
+### 7) Trade-offs
 
 - **Derived ids instead of a distributed transaction.** Every crash window closes by a retry or by expiry. The one
   visible gap: after a crash with no retry, consumers can see `inventory-released` for a hold whose
@@ -108,9 +135,9 @@ holds "succeeded"; without the worker's lock, 200 holds were expired 580 times; 
   times out (600 s). D4 and the load test both showed it (Section IV-B). Releasing the lease when a hold ends is
   future work.
 
-## For the evaluation, next to D1–D3
+### 8) Drill D4: abandon a checkout
 
-**D4, abandon a checkout.** On the full Docker stack, a user reserved 2 seats through the waiting room and never
+On the full Docker stack, a user reserved 2 seats through the waiting room and never
 paid, with holds shortened to 20 s. In 2 of 2 runs, all 30 checks passed:
 
 - the hold expired 2 s after its deadline (including the script's 1 s polling), and its seats were back on sale with
