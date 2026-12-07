@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { getBookingStatus } from './api'
+import { useCallback, useEffect, useState } from 'react'
+import { getBookingStatus, getBookingTickets } from './api'
+import TicketList from './Tickets'
 import { Icon, Spinner } from './ui'
 
 const FINAL_STATUSES = ['CONFIRMED', 'RELEASED', 'EXPIRED']
@@ -42,6 +43,8 @@ export default function BookingResult({ holdId, onBack }) {
       clearTimeout(timer)
     }
   }, [holdId])
+
+  const loadTickets = useCallback(() => getBookingTickets(holdId), [holdId])
 
   const confirmed = status === 'CONFIRMED'
   const failed = status === 'RELEASED'
@@ -92,6 +95,8 @@ export default function BookingResult({ holdId, onBack }) {
       )}
 
       {error && <p className="error-message" role="alert">{error}</p>}
+
+      {confirmed && <TicketList load={loadTickets} />}
 
       <button
         type="button"

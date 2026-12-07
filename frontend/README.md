@@ -51,6 +51,10 @@ Open the local URL printed by Vite (normally localhost:5173).
 - Receive live queue updates through GET /queue/stream (SSE)
 - Fall back to GET /queue/status polling when SSE fails
 - Handle WAITING, ADMITTED, and EXPIRED states
+- Show each confirmed ticket as a QR code that changes every 15 seconds (GET /bookings/{holdId}/tickets), so a
+  screenshot cannot get in and each ticket admits one person (#145)
+- My tickets page for signed-in users, listing tickets bought or received (GET /bookings/tickets)
+- Send a ticket to another person by email at face value, with no markup (POST /bookings/tickets/{ticketId}/transfer)
 
 The event-list API depends on the Query service implementation.
 Until GET /events is available, users can enter an event ID manually.

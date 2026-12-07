@@ -146,3 +146,28 @@ export function payForBooking(holdId, paymentMethod, idempotencyKey) {
 export function getBookingStatus(holdId) {
   return request(`/bookings/${encodeURIComponent(holdId)}`)
 }
+
+// Tickets after the sale (#145). All three need a session; the gateway answers 401 sign_in_required otherwise.
+
+// Rotating codes for one confirmed booking: { holdId, eventId, periodSeconds, validUntil,
+// tickets: [{ ticketId, seatLabel, code, transfersLeft, checkedInAt }], transferred: [{ ticketId, seatLabel }] }.
+// A code works for 15-30 seconds: ask again at validUntil. 409 booking_not_confirmed until the saga confirms.
+export function getBookingTickets(holdId) {
+  return request(`/bookings/${encodeURIComponent(holdId)}/tickets`, { cache: 'no-store' })
+}
+
+// Every ticket the signed-in user holds, bought or received: { periodSeconds, validUntil, tickets: [{ ticketId,
+// seatLabel, code, transfersLeft, checkedInAt, holdId, eventId, eventName, venue, startsAt, received }] }.
+export function getMyTickets() {
+  return request('/bookings/tickets', { cache: 'no-store' })
+}
+
+// Give a ticket to someone else by email. FlashGate moves no money and never allows a markup (priceCents is at
+// most face value; 0 = a gift). err.code: transfer_limit_reached, ticket_already_used, same_owner, above_face_value.
+export function transferTicket(ticketId, toEmail, priceCents = 0) {
+  return request(`/bookings/tickets/${encodeURIComponent(ticketId)}/transfer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ toEmail, priceCents }),
+  })
+}
