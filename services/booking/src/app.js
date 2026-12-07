@@ -12,17 +12,20 @@ export const DEV_TICKET_CODE_SECRET = 'dev-only-ticket-secret';
  * Separate from index.js so tests can inject Postgres, Redis and an inventory URL.
  * @param {{ pool: import('pg').Pool, redis: import('ioredis').Redis, inventoryUrl: string, holdTtlSeconds?: number,
  *           inventoryTimeoutMs?: number, idempotencyTtlSeconds?: number, ticketCodeSecret?: string,
- *           doorScannerKey?: string }} deps
- *   ticketCodeSecret signs the rotating ticket codes (#145); without doorScannerKey the door check is off.
+ *           doorScannerKey?: string, transferLimit?: number }} deps
+ *   ticketCodeSecret signs the ticket codes (#145); without doorScannerKey the door check is off; transferLimit only
+ *   feeds `transfersLeft` (inventory enforces the limit).
  */
 export function buildApp({
   pool, redis, inventoryUrl, holdTtlSeconds, inventoryTimeoutMs, idempotencyTtlSeconds,
-  ticketCodeSecret = DEV_TICKET_CODE_SECRET, doorScannerKey,
+  ticketCodeSecret = DEV_TICKET_CODE_SECRET, doorScannerKey, transferLimit,
 }) {
   const { app, registry, client } = createApp(SERVICE);
   const db = createDbMetrics(registry);
   const bookings = new BookingService({ pool, redis, inventoryUrl, holdTtlSeconds, inventoryTimeoutMs, idempotencyTtlSeconds, track: db.track });
-  const tickets = new TicketService({ pool, secret: ticketCodeSecret, doorScannerKey, track: db.track });
+  const tickets = new TicketService({
+    pool, secret: ticketCodeSecret, doorScannerKey, inventoryUrl, inventoryTimeoutMs, transferLimit, track: db.track,
+  });
 
   const requests = new client.Counter({
     name: 'booking_requests_total',
@@ -70,9 +73,24 @@ export function buildApp({
     return tickets.tickets(req.params.holdId, { userId: req.get('X-User-Id') });
   }));
 
-  // Door check (#145): { code } from the scanner, which proves itself with X-Door-Key. Outcome valid / malformed /
-  // invalid / expired / not_sold in booking_requests_total{action="check_in"}.
+  // Door check (#145): { code } from the scanner, which proves itself with X-Door-Key. The first valid scan marks the
+  // ticket used. Outcome valid / malformed / invalid / expired / transferred / not_sold / already_used in
+  // booking_requests_total{action="check_in"}.
   app.post('/bookings/check-in', handle('check_in', (req) => tickets.checkIn({ code: req.body?.code, doorKey: req.get('X-Door-Key') })));
+
+  // My tickets (#145): everything the signed-in user holds, bought or received, with current codes. Never cached.
+  app.get('/tickets', handle('my_tickets', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    return tickets.myTickets({ userId: req.get('X-User-Id') });
+  }));
+
+  // Face-value transfer (#145): { toUserId, priceCents? } from the gateway, which turned the recipient's email into
+  // toUserId. Inventory owns the tickets table and enforces ownership, the per-ticket limit and the face-value cap.
+  app.post('/tickets/:ticketId/transfer', handle('transfer', (req) => tickets.transfer(req.params.ticketId, {
+    userId: req.get('X-User-Id'),
+    toUserId: req.body?.toUserId,
+    priceCents: req.body?.priceCents,
+  })));
 
   return { app, bookings, tickets };
 }

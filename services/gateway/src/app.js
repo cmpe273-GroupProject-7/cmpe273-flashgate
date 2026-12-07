@@ -1,8 +1,8 @@
 import {
-  createApp, log, DEFAULT_SESSION_SECRET, sessionFromRequest, sessionCookie, clearSessionCookie,
+  createApp, log, DEFAULT_SESSION_SECRET, sessionFromRequest, sessionCookie, clearSessionCookie, normalizeEmail, userIdForEmail,
 } from '@flashgate/common';
 import { AdmissionGuard, GatewayError } from './guard.js';
-import { AuthService } from './auth.js';
+import { AuthService, EMAIL } from './auth.js';
 import { consoleMailer } from './mailer.js';
 
 const SERVICE = 'gateway';
@@ -164,6 +164,28 @@ export function buildApp({
       'X-Admission-Seq': String(result.claims.seq),
       ...(typeof result.claims.qt === 'string' ? { 'X-Admission-Queue-Token': result.claims.qt } : {}),
     });
+  }));
+
+  // My tickets and face-value transfer (#145). Both always need a session. Registered before GET /bookings/:holdId,
+  // which would otherwise take "tickets" for a hold id.
+  app.get('/bookings/tickets', handle(async (req, res) => {
+    const session = sessionOf(req);
+    if (!session) throw new GatewayError(401, 'sign_in_required', 'sign in to see your tickets');
+    res.set('Cache-Control', 'no-store');
+    await forward(req, res, '/tickets', { 'X-User-Id': session.sub });
+  }));
+
+  // { toEmail, priceCents? }: the recipient is named by email, and gets the ticket under that email's user id, so they
+  // see it once they sign in with it. The email goes no further than here.
+  app.post('/bookings/tickets/:ticketId/transfer', handle(async (req, res) => {
+    const session = sessionOf(req);
+    if (!session) throw new GatewayError(401, 'sign_in_required', 'sign in to transfer a ticket');
+    const toEmail = normalizeEmail(req.body?.toEmail);
+    if (toEmail.length > 254 || !EMAIL.test(toEmail)) throw new GatewayError(400, 'bad_request', 'toEmail must be an email address');
+    const toUserId = userIdForEmail(toEmail);
+    if (toUserId === session.sub) throw new GatewayError(422, 'same_owner', 'you already hold this ticket');
+    req.body = { toUserId, priceCents: req.body?.priceCents };
+    await forward(req, res, `/tickets/${encodeURIComponent(req.params.ticketId)}/transfer`, { 'X-User-Id': session.sub });
   }));
 
   app.post('/bookings/:holdId/pay', handle(async (req, res) => {

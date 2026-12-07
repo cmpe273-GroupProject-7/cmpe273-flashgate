@@ -52,6 +52,46 @@ paths:
         '500':
           description: Unexpected failure, e.g. Postgres down (internal_error). Booking answers 503 inventory_unavailable
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /inventory/tickets/{ticketId}/transfer:
+    post:
+      operationId: transferTicket
+      summary: Face-value transfer of a sold ticket to another user (#145)
+      description: >-
+        Booking calls this with the signed-in owner as fromUserId. In one transaction: lock the ticket, check the
+        caller holds it (tickets.owner_id, or the buyer while that is NULL), that it is SOLD in a CONFIRMED booking,
+        not scanned yet, under the per-ticket limit (TICKET_TRANSFER_LIMIT, default 2) and priced at or below face
+        value; then set owner_id, add one to transfers (which changes every code for the ticket) and write a
+        ticket_transfers audit row. A retry of the same transfer answers the same 200.
+      parameters: [{ name: ticketId, in: path, required: true, schema: { type: string, pattern: '^[1-9][0-9]{0,17}$' } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fromUserId, toUserId]
+              properties:
+                fromUserId: { type: string, pattern: '^[A-Za-z0-9_.@-]{1,64}$' }
+                toUserId: { type: string, pattern: '^[A-Za-z0-9_.@-]{1,64}$' }
+                priceCents: { type: integer, minimum: 0, default: 0, description: 'agreed price, at most face value; FlashGate moves no money' }
+      responses:
+        '200':
+          description: Transferred, or a retry of the same transfer
+          content: { application/json: { schema: { $ref: '#/components/schemas/Transfer' } } }
+        '400':
+          description: A user id is missing or malformed, or priceCents is not a whole number >= 0 (bad_request)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '404':
+          description: No such ticket, or fromUserId does not hold it (ticket_not_found)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '409':
+          description: >-
+            Not SOLD in a CONFIRMED booking (ticket_not_transferable), already scanned at the door
+            (ticket_already_used), or out of transfers (transfer_limit_reached)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '422':
+          description: priceCents above face value (above_face_value), or fromUserId equals toUserId (same_owner)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   /inventory/holds/{holdId}:
     get:
       operationId: getHold
@@ -177,6 +217,20 @@ components:
         status: { type: string, enum: [RELEASED, EXPIRED] }
         reason: { type: string }
         ticketIds: { type: array, items: { type: string }, description: 'seats this call put back on sale; [] on a repeat' }
+    Transfer:
+      type: object
+      properties:
+        ticketId: { type: string }
+        holdId: { type: string, format: uuid }
+        eventId: { type: string }
+        seatLabel: { type: string }
+        ownerId: { type: string, description: the new owner }
+        transferId: { type: string }
+        transfers: { type: integer, description: 'transfers of this ticket so far' }
+        transfersLeft: { type: integer }
+        faceValueCents: { type: integer }
+        priceCents: { type: integer }
+        transferredAt: { type: string, format: date-time }
     Error:
       type: object
       required: [error]

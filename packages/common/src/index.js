@@ -111,3 +111,7 @@ export { createKafka, createProducer, createConsumer, validateEnvelope, parseEnv
 export { startWithCleanup } from './shutdown.js';
 export { startIdempotentConsumer, backoffMs } from './consumer.js';
 export { listDlq, replayDlq } from './dlq.js';
+export {
+  TICKET_CODE_PERIOD_SECONDS, ticketWindowAt, rotatingTicketCode, parseTicketCode, ticketCodeMatches,
+  ensureTicketColumns, withTicketColumns, TICKET_SCHEMA_DDL,
+} from './tickets.js';

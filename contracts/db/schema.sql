@@ -14,11 +14,44 @@ CREATE TABLE IF NOT EXISTS tickets (
   seat_label TEXT NOT NULL,
   status     TEXT NOT NULL DEFAULT 'AVAILABLE' CHECK (status IN ('AVAILABLE','HELD','SOLD')),
   hold_id    UUID,
+  owner_id      TEXT,                       -- #145: set by a face-value transfer; NULL = the buyer (holds.user_id)
+  transfers     INTEGER NOT NULL DEFAULT 0, -- #145: transfers so far (limit per ticket); part of every ticket code
+  checked_in_at TIMESTAMPTZ,                -- #145: first accepted scan at the door (single entry)
   UNIQUE (event_id, seat_label)
 );
 CREATE INDEX IF NOT EXISTS tickets_available_idx ON tickets (event_id) WHERE status = 'AVAILABLE';
 -- confirm/release find a hold's tickets by hold_id (added after v1, additive).
 CREATE INDEX IF NOT EXISTS tickets_hold_idx ON tickets (hold_id) WHERE hold_id IS NOT NULL;
+-- #145 (additive): older databases get the three columns above here, or from booking at start-up
+-- (ensureTicketColumns in packages/common/src/tickets.js), since Postgres runs this file only on an empty volume.
+-- Checked first, so re-running this file on a current database takes no lock on tickets.
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'tickets'
+        AND column_name IN ('owner_id', 'transfers', 'checked_in_at')) < 3 THEN
+    ALTER TABLE tickets ADD COLUMN IF NOT EXISTS owner_id TEXT,
+                        ADD COLUMN IF NOT EXISTS transfers INTEGER NOT NULL DEFAULT 0,
+                        ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMPTZ;
+  END IF;
+  -- "My tickets" finds tickets passed to a user by owner_id.
+  IF to_regclass('tickets_owner_idx') IS NULL THEN
+    CREATE INDEX tickets_owner_idx ON tickets (owner_id) WHERE owner_id IS NOT NULL;
+  END IF;
+END $$;
+
+-- One audit row per face-value transfer (#145). The CHECK is the no-markup rule. No foreign key on purpose: the audit
+-- row outlives the ticket, and a key would lock tickets during every transfer and every schema load.
+CREATE TABLE IF NOT EXISTS ticket_transfers (
+  id               BIGSERIAL PRIMARY KEY,
+  ticket_id        BIGINT NOT NULL,
+  from_user_id     TEXT NOT NULL,
+  to_user_id       TEXT NOT NULL,
+  face_value_cents INTEGER NOT NULL,
+  price_cents      INTEGER NOT NULL DEFAULT 0 CHECK (price_cents >= 0 AND price_cents <= face_value_cents),
+  transferred_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ticket_transfers_ticket_idx ON ticket_transfers (ticket_id);
 
 -- Hold = time-limited reservation. idempotency_key UNIQUE makes reserve retries safe.
 CREATE TABLE IF NOT EXISTS holds (

@@ -1,6 +1,7 @@
 import { createApp, createDbMetrics, log } from '@flashgate/common';
 import { InventoryStore, InventoryError } from './store.js';
 import { HoldExpirer } from './expirer.js';
+import { TicketTransfers } from './transfers.js';
 
 const SERVICE = 'inventory';
 
@@ -8,12 +9,14 @@ const SERVICE = 'inventory';
  * Build the inventory HTTP app and its hold expiry worker (not started; index.js starts it). Internal API for
  * booking and saga (contracts/openapi/inventory.yaml); not exposed through the gateway.
  * Separate from index.js so tests can inject a pg pool.
- * @param {{ pool: import('pg').Pool, holdTtlSeconds?: number, expiryIntervalMs?: number, expiryBatchSize?: number }} deps
+ * @param {{ pool: import('pg').Pool, holdTtlSeconds?: number, expiryIntervalMs?: number, expiryBatchSize?: number,
+ *           transferLimit?: number }} deps  transferLimit: face-value transfers allowed per ticket (#145)
  */
-export function buildApp({ pool, holdTtlSeconds = 300, expiryIntervalMs, expiryBatchSize }) {
+export function buildApp({ pool, holdTtlSeconds = 300, expiryIntervalMs, expiryBatchSize, transferLimit }) {
   const { app, registry, client } = createApp(SERVICE);
   const db = createDbMetrics(registry);
   const store = new InventoryStore(pool, { holdTtlSeconds, track: db.track });
+  const transfers = new TicketTransfers(pool, { limit: transferLimit, track: db.track });
 
   const expired = new client.Counter({
     name: 'inventory_holds_expired_total',
@@ -51,6 +54,27 @@ export function buildApp({ pool, holdTtlSeconds = 300, expiryIntervalMs, expiryB
     const { replayed, ...body } = hold;
     holdRequests.inc({ outcome: replayed ? 'replayed' : 'held' });
     res.status(replayed ? 200 : 201).json(body);
+  }));
+
+  // Face-value transfer (#145): { fromUserId, toUserId, priceCents? } -> 200 with the new owner, also on a retry.
+  // Booking passes the signed-in owner as fromUserId. Outcomes in inventory_ticket_transfers_total.
+  const transferCount = new client.Counter({
+    name: 'inventory_ticket_transfers_total',
+    help: 'Face-value ticket transfers (#145) by outcome (transferred, replayed, transfer_limit_reached, ...)',
+    labelNames: ['outcome'],
+    registers: [registry],
+  });
+  app.post('/inventory/tickets/:ticketId/transfer', handle(async (req, res) => {
+    let result;
+    try {
+      result = await transfers.transfer(req.params.ticketId, req.body ?? {});
+    } catch (err) {
+      transferCount.inc({ outcome: err instanceof InventoryError ? err.code : 'error' });
+      throw err;
+    }
+    const { replayed, ...body } = result;
+    transferCount.inc({ outcome: replayed ? 'replayed' : 'transferred' });
+    res.json(body);
   }));
 
   app.get('/inventory/holds/:holdId', handle(async (req, res) => {
