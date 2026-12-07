@@ -874,6 +874,26 @@ button:active:not(:disabled) {
   padding: 13px 14px;
 }
 
+.sold-out-offer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid #fcd34d;
+  border-radius: var(--radius);
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  line-height: 1.5;
+}
+
+.sold-out-offer p {
+  margin: 0;
+}
+
+.sold-out-offer .ghost-button {
+  align-self: flex-start;
+}
+
 .notice {
   padding: var(--space-4);
   border: 1px solid #c7d2fe;
