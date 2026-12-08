@@ -1,6 +1,6 @@
 # Report section: Challenges, limitations and future work (#78)
 
-> **Owner:** everyone; drafted by Juilee from sections IV-B, V and VI-G. Section VII of the IEEE report (#78),
+> **Owner:** everyone; drafted by Juilee from sections IV-B, V and VI-H. Section VII of the IEEE report (#78),
 > written to paste into the IEEE conference template, in Overleaf or Word. Add what you ran into in your slice.
 > No new references. The same text in LaTeX is in `challenges-future-work.tex`.
 
@@ -17,7 +17,7 @@
   between any two steps. We closed each window by making the next attempt safe rather than by a distributed
   transaction: derived ids on the booking path, the transactional outbox, idempotent consumers and a saga whose state
   lives in the database. Each mechanism was only believable once a drill had killed processes at the wrong moment
-  (Section VI-F).
+  (Section VI-G).
 - **Testing concurrency.** The bugs that matter here appear only when requests race, and mocks hide them. The
   services' tests therefore run against real PostgreSQL, Redis and Kafka in CI and fire many requests at once. To show
   that the tests can fail, we removed guards on purpose, such as the seat row locks, the expiry worker's lock and the
@@ -29,7 +29,7 @@
 
 ### B. Limitations
 
-Section VI-G lists the limits of the evaluation: load generated and served on one laptop, a fixed admission rate, mock
+Section VI-H lists the limits of the evaluation: load generated and served on one laptop, a fixed admission rate, mock
 payments and one seat per user. The design has further limits:
 
 - **One Redis slot per sale.** Strict order comes from one sequencer per event, so one sale's waiting room is bounded

@@ -227,3 +227,22 @@ This demonstrates a successful controlled-admission flash-sale
 test under the documented local environment, mock-payment
 configuration, and explicit k6 admission-lease release helper.
 It does not prove production readiness or maximum system capacity.
+
+## 9. AWS Run — December 7, 2026 (#132)
+
+k6 from a laptop against the live deployment `https://flashgate.duckdns.org` (one EC2 `m7i-flex.large`, us-west-2,
+Caddy -> NGINX -> services), event `evt-load-aws`, admission 10 users/s, run with `loadtests/aws.sh`.
+
+| Run | VUs | Confirmed | HTTP requests (failed) | HTTP p95 | Reserve p95 | Pay p95 | Duration |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| `aws.sh smoke` | 1 | 1/1 | 9 (0) | 111 ms | 132 ms | 47 ms | 4.8 s |
+| `aws.sh full 200` | 200 | 200/200 | 3,273 (0) | 167 ms | 245 ms | 154 ms | 23.2 s |
+| `aws.sh full 200`, payment service stopped | 200 | 0/200 within k6's 30 s wait; 200/200 after payment restarted | 0 failed | – | – | – | – |
+
+Payment-down run (about 3:43–3:46 PM PT): all 200 users were admitted and reserved with no HTTP errors. k6 counted
+them as failed only because it waits 30 s for `CONFIRMED`. The bookings stayed in payment pending (the saga retries the
+charge for up to 15 min, `SAGA_MAX_CHARGE_AGE_MS`; the 60 s payment deadline starts only once payment accepts the
+charge) and all confirmed after payment was restarted. Prometheus afterwards: 401 SOLD (1 + 200 + 200), 0 HELD,
+0 released. Summaries: `loadtests/results/aws-smoke-1-20261207-154028.json`, `aws-full-200-20261207-154111.json`
+(on the laptop that ran k6). Not done on AWS: `npm run verify:load` (U7) and the queue-only 2,000-user run.
+Report: Section VI-F, Table VIII.

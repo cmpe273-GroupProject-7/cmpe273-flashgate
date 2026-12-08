@@ -52,8 +52,8 @@ node docs/report/check-refs.mjs --write  # after adding or changing a \cite or \
   Table "Hold states" and drill D4, which the evaluation's drill table points to. References `j1`..`j3`.
 - `implementation-read-side.md` / `.tex`: Ushasri's subsection of section V (projector, query service, React app).
   References `q1`..`q2`; also cites `r4` and `r7`.
-- `evaluation.md` / `.tex`: section VI (U8 load test, U7 checks, drills D1–D4, limitations) with Tables VI-1 to
-  VI-3 and Fig. 2 (`figures/u8-grafana.png`, the Grafana screenshot from the 5,000-user run). References `u1`..`u2`.
+- `evaluation.md` / `.tex`: section VI (U8 load test, U7 checks, AWS runs, drills D1–D4, limitations) with Tables VI-1 to
+  VI-4 and Fig. 2 (`figures/u8-grafana.png`, the Grafana screenshot from the 5,000-user run). References `u1`..`u2`.
 - `challenges-future-work.md` / `.tex`: section VII. No new references.
 - `figures/architecture.svg`: the source of Fig. 1. `.pdf` (for LaTeX) and `.png` (for Word) are rendered from it
   with `node docs/report/render-figures.mjs` (needs Playwright with Chromium installed).
