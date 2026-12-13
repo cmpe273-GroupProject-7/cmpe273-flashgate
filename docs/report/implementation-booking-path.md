@@ -9,7 +9,7 @@
 ## V-?. Booking path: gateway, booking and inventory
 
 The booking path turns an admission token into seats. **Inventory** owns the seats in PostgreSQL and is the only
-service that locks them. **Booking** is the API for reserve, pay and status. The **gateway** sits in front of booking
+service that locks them. **Booking** is the API for reserve, pay, status and the signed-in user's list of bookings. The **gateway** sits in front of booking
 and lets each admission token buy exactly one reservation. All three are Node.js 22 services. Every seat is a row in
 `tickets` (`AVAILABLE`, `HELD` or `SOLD`, plus the owning hold). Every hold is a row in `holds` with its deadline
 `expires_at` and its state (Table V-?). Partial indexes cover the hot queries: an event's free seats, a hold's seats,
@@ -34,6 +34,13 @@ get `sold_out` for seats that free up a moment later. For a flash sale that is a
 `confirm` and `release` first lock the hold's row, so calls on one hold run one at a time and a repeat changes
 nothing. `confirm` marks the seats `SOLD` and writes the `bookings` row. Every release (payment failed, payment timed
 out, cancelled, expired) frees the seats and writes exactly one `inventory-released` event in the same transaction.
+
+**Creating events.** Besides the events seeded with the database, an admin can create events from the web page. The
+gateway accepts `POST /admin/events` only from a signed-in user whose email is on its `ADMIN_EMAILS` allow-list
+(`401` without a session, `403` for anyone else), even when sign-in is otherwise optional, and passes the request
+to inventory. Inventory checks the fields and inserts the event and its general-admission seats `GA-1` to `GA-n`
+(at most 5,000) in one transaction, so an event never exists without its seats; a repeated id gets `409`. The
+gateway then asks the projector to add the event to the read model, so it can be browsed and joined at once.
 
 | Hold state | Moved there by | When |
 |---|---|---|
@@ -61,6 +68,13 @@ and insert `payment-requested` with an id derived from the hold and the key. A r
 event and gets `202` again; another key gets `409`. Because booking checks the deadline itself, nobody can pay for
 seats that are due back on sale, even while the expiry worker is down.
 
+**The user's bookings.** `GET /bookings` lists the signed-in user's holds, newest first, for the profile page. The
+gateway answers `401` without a session; otherwise it passes booking only the session's user, and booking is
+reachable only through the gateway, so the list can never show someone else's holds. Each entry has the event, the
+seats, the status and the amount, taken from the hold's `booking-created` row, because a released or expired hold
+no longer owns its seats. An index on `holds (user_id, created_at DESC)` serves the query; booking creates it at
+start-up, because deploys do not re-run `schema.sql` on the existing AWS database.
+
 ### 3) Gateway: one admission token, one reservation
 
 The gateway checks the request before it consumes the token: signature and expiry (`401`), body and
@@ -68,7 +82,11 @@ The gateway checks the request before it consumes the token: signature and expir
 script run `SET admission:used:<jti> <Idempotency-Key> NX EX <remaining lifetime>` and compare the stored key. A
 different key gets `409 token_already_used`; the same key is forwarded and booking replays the original hold. So a
 malformed or mismatched request can never burn the real user's token, and a lost response can always be retried.
-The token stops at the gateway; booking receives the key and the token's `seq` for the FIFO check.
+The token stops at the gateway. Booking receives the key, the token's `seq` for the FIFO check, and the user's queue
+token, which it copies into `booking-created` so that the saga can free the user's admission slot when the booking
+ends (Section V-A). The `admission:used:<jti>` key has a second reader: when a user joins again, ingress treats a
+pass that already bought a reservation like an expired one and puts the user at the back of the line, so one pass
+is one turn (Section V-A).
 
 ### 4) Sign-in: reservations bound to a person
 
@@ -108,7 +126,7 @@ the code.
 
 ### 6) Testing
 
-The three services have 73 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
+The three services have 86 tests that run in CI against real PostgreSQL and Redis; booking's tests use a real
 inventory, and one goes through the real gateway. The key ones:
 
 - **No oversell:** 1000 parallel holds through 4 inventory instances (separate connection pools) on 500 seats.
@@ -119,6 +137,8 @@ inventory, and one goes through the real gateway. The key ones:
   repaired by the retry; 10 concurrent Pays start one payment; 50 concurrent reserves with one token reach booking once.
 - **Sign-in:** parallel wrong guesses never get more than five tries at one code, a spoofed `X-Forwarded-For` does
   not escape the per-address limit, and another user's admission token is refused without being burned.
+- **Ownership and admin:** the bookings list shows only its own user's holds; the admin route refuses a missing
+  session (`401`) and a non-admin (`403`) before anything reaches inventory; a repeated event id gets `409`.
 
 Each guard was also removed on purpose to check that the tests catch it. Without `SKIP LOCKED` row locking, all 1000
 holds "succeeded"; without the worker's lock, 200 holds were expired 580 times; with random hold ids, or without
@@ -134,6 +154,10 @@ holds "succeeded"; without the worker's lock, 200 holds were expired 580 times; 
 - **Leases outlived checkouts.** A user whose hold was confirmed, released or expired kept an admission lease until it
   timed out (then 600 s). D4 and the load test both showed it (Section IV-B). The saga now releases the lease when a
   booking ends (Section V-A).
+- **Seats are not chosen by section yet.** Events can now have sections in price tiers, which the read side shows on
+  a seat map (Section V-D). A hold still takes the lowest-numbered free seats of the whole event, and booking prices
+  them at the event's price. Reserving from a chosen section at its own price needs a section filter in the hold
+  query and the section's price in `booking-created`; it is future work (Section VII).
 
 ### 8) Drill D4: abandon a checkout
 

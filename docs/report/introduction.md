@@ -17,7 +17,9 @@ buyers skip instead of waiting on, so no seat is sold twice. Every state change 
 transactional outbox and Kafka to an idempotent payment saga and a read model. In a 5,000-user load test, all 5,000
 purchases succeeded with no oversell, users were admitted in exactly the order they joined, and reserve stayed under
 36 ms at the 95th percentile. Four failure drills (killing a replica, killing consumers, repeating payments and
-abandoning a checkout) each left every user with exactly one correct outcome.
+abandoning a checkout) each left every user with exactly one correct outcome. On the live AWS deployment, 200 users
+arriving at once all bought a seat with no failed request, and with the payment service stopped, all 200 bookings
+waited and were confirmed once it was back.
 
 **Keywords:** flash sale, virtual waiting room, admission control, backpressure, microservices, transactional outbox,
 saga, idempotency
@@ -54,7 +56,8 @@ Our contributions are:
 3. a booking path that cannot oversell and is safe to retry at every step without a distributed transaction
    (Sections III-F and V);
 4. an evaluation of the whole system: a 5,000-user flash sale with no oversell and exact admission order, and four
-   failure drills that kill or repeat parts of the system during live traffic (Section VI).
+   failure drills that kill or repeat parts of the system during live traffic, and runs against the live AWS
+   deployment, one of them with the payment service down (Section VI).
 
 Section II reviews related work. Section III presents the architecture and Section IV how the services were
 integrated. Section V gives implementation details, Section VI the evaluation, and Section VII the challenges,

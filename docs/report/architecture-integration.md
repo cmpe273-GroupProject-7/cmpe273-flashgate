@@ -127,16 +127,19 @@ backoff, so our own outage never costs a user their seats.
 ### I. Read side (CQRS) and notifications
 
 Listing pages and seat counts are read far more often than they change, so they are served from a separate read
-model (CQRS [4]). The projector consumes `booking-created`, `booking-confirmed` and `inventory-released`. It applies
-each one to `{evt:E}:avail` in Redis with a Lua script that also records the event id, so a replayed event is
-applied once. The query service serves `/events` from that read model, so browsing never touches PostgreSQL. The read
+model (CQRS [4]). The projector consumes `booking-created`, `booking-confirmed` and `inventory-released`. For each
+one it recounts that event's seats by state in PostgreSQL, in total and per section, and writes the counts to
+`{evt:E}:avail` in Redis in one command, so a repeated or out-of-order event cannot leave a wrong count
+(Section V-D). The query service serves `/events` from that read model, so browsing never touches PostgreSQL. The read
 model is eventually consistent, and it is never used to decide whether a seat can be sold. The notification service
 sends one message per outcome, guaranteed by the primary key `(hold_id, kind)` on `notifications_sent`.
 
 ### J. Observability and deployment
 
 Prometheus scrapes every service and replica every 5 s. Grafana dashboards show queue depth against the admission
-rate and DB latency, an oversell counter computed in PostgreSQL, and saga outcomes. Grafana reads PostgreSQL through
+rate and DB latency, an oversell counter computed in PostgreSQL, and saga outcomes. Prometheus evaluates 20 alert
+rules; Alertmanager pages through PagerDuty when the host has a routing key, and an Active alerts row at the top of
+the overview dashboard shows every pending or firing alert. Grafana reads PostgreSQL through
 a role that may only `SELECT` four aggregate views, because a dashboard viewer can send any SQL that the datasource
 role is allowed to run. Production runs the same Docker Compose stack on one AWS EC2 host (2 vCPU, 8 GB). The host
 is created by a CloudFormation template, and Caddy serves it over HTTPS. GitHub Actions deploys `main` after CI
