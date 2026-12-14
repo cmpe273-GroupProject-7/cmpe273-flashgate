@@ -216,4 +216,4 @@ was planned but not built, so it is not tested.
 
 [s2] M. Brooker, "Exponential Backoff and Jitter," AWS Architecture Blog, Mar. 2015. [Online]. Available: https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
 
-[s3] Apache Software Foundation, "Message Delivery Semantics," *Apache Kafka 4.4 Documentation*. [Online]. Available: https://kafka.apache.org/44/design/design/#message-delivery-semantics
+[s3] Apache Software Foundation, "Message Delivery Semantics," *Apache Kafka 3.8 Documentation*. [Online]. Available: https://kafka.apache.org/38/documentation.html#semantics
