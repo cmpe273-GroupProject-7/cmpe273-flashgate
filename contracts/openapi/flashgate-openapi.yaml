@@ -1,0 +1,1191 @@
+# Combined view of every FlashGate HTTP API, generated Dec 7 from auth.yaml, waiting-room.yaml, booking.yaml and
+# inventory.yaml plus routes in the code that had no spec. The per-service files stay the source of truth.
+openapi: 3.0.3
+info:
+  title: FlashGate API (all services)
+  version: 1.0.0
+  description: 'All FlashGate HTTP APIs in one file, merged from contracts/openapi/{auth,waiting-room,booking,inventory}.yaml
+    on main, plus routes found in the code that had no spec (/admin/events, /healthz, and the internal payment, admission
+    and projector endpoints). Public endpoints go through the NGINX edge proxy at the server below; endpoints tagged (internal)
+    are only reachable inside the cluster and carry their own server URL.
+
+
+    Passwordless sign-in with an emailed one-time code. No passwords are stored anywhere. Codes are 6 digits, kept in Redis
+    only as an HMAC (never the code itself) for AUTH_CODE_TTL_SECONDS (600 s), single use, and burned after 5 wrong tries.
+    One email gets at most 1 code per 30 s and 5 per hour; one IP at most 20 requests per 10 minutes. A successful verify
+    sets the session cookie described in contracts/session.md.'
+servers:
+- url: https://flashgate.duckdns.org
+  description: Production (AWS) behind the NGINX edge proxy
+- url: http://localhost:8080
+  description: Local docker compose
+tags:
+- name: Auth (gateway)
+  description: Passwordless sign-in with an emailed one-time code
+- name: Waiting room (ingress)
+  description: 'Virtual queue: join, poll, SSE stream'
+- name: Events (query, read model)
+  description: Event list and availability from the Redis read model (CQRS)
+- name: Bookings (gateway -> booking)
+  description: Reserve, pay, status and the user's bookings
+- name: Admin (gateway)
+  description: Admin-only event creation
+- name: Health
+  description: Liveness
+- name: Inventory (internal)
+  description: Seat holds in Postgres; called by booking and saga
+- name: Payment (internal)
+  description: Simulated payment provider; called by saga
+- name: Admission (internal)
+  description: Adaptive admission controller
+- name: Projector (internal)
+  description: Read model maintenance
+paths:
+  /auth/code:
+    post:
+      summary: Email a one-time sign-in code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - email
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        '202':
+          description: Code sent. devCode is only present when AUTH_DEV_CODES=true (local development and scripts); it is
+            off by default and never set in production.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sent:
+                    type: boolean
+                  expiresInSeconds:
+                    type: integer
+                  devCode:
+                    type: string
+        '400':
+          description: not a valid email address (bad_request)
+        '429':
+          description: too many codes for this email or IP (rate_limited); Retry-After says when to try again
+        '503':
+          description: the email could not be sent (mail_unavailable); no code was kept, so asking again is fine
+      tags:
+      - Auth (gateway)
+  /auth/verify:
+    post:
+      summary: Exchange the code for a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - email
+              - code
+              properties:
+                email:
+                  type: string
+                code:
+                  type: string
+                  pattern: ^[0-9]{6}$
+      responses:
+        '200':
+          description: Signed in. Sets the fg_session cookie (contracts/session.md).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  userId:
+                    type: string
+                  email:
+                    type: string
+        '400':
+          description: missing or malformed email or code (bad_request)
+        '401':
+          description: wrong, expired or already used code (invalid_code); the same answer for all three
+        '429':
+          description: too many wrong codes; the code is burned, request a new one (too_many_attempts)
+      tags:
+      - Auth (gateway)
+  /auth/me:
+    get:
+      summary: Who is signed in
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  userId:
+                    type: string
+                  email:
+                    type: string
+          description: OK
+        '401':
+          description: no valid session (not_signed_in)
+      tags:
+      - Auth (gateway)
+  /auth/logout:
+    post:
+      summary: Sign out (clears the session cookie)
+      responses:
+        '204':
+          description: signed out
+      tags:
+      - Auth (gateway)
+  /queue/join:
+    post:
+      summary: Join the waiting room for an event (idempotent per user+event)
+      description: 'With a session cookie (contracts/session.md, #77) the signed-in user joins and the body''s userId is ignored
+        (it may be left out). With AUTH_REQUIRED=true a session is required.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - eventId
+              properties:
+                eventId:
+                  type: string
+                userId:
+                  type: string
+                  description: required unless signed in
+      responses:
+        '200':
+          description: Joined (or already in queue)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queueToken:
+                    type: string
+                    description: opaque
+                  position:
+                    type: integer
+        '400':
+          description: bad eventId or userId (bad_request)
+        '401':
+          description: no session with AUTH_REQUIRED (sign_in_required)
+      tags:
+      - Waiting room (ingress)
+  /queue/status:
+    get:
+      summary: Poll queue status
+      parameters:
+      - name: token
+        in: query
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum:
+                    - WAITING
+                    - ADMITTED
+                    - EXPIRED
+                  position:
+                    type: integer
+                    description: people ahead + 1
+                  estimatedWaitSeconds:
+                    type: integer
+                  admissionToken:
+                    type: string
+                    description: present only when state=ADMITTED
+          description: OK
+      tags:
+      - Waiting room (ingress)
+  /queue/stream:
+    get:
+      summary: Same payload as /queue/status delivered as Server-Sent Events
+      parameters:
+      - name: token
+        in: query
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: text/event-stream
+      tags:
+      - Waiting room (ingress)
+  /events:
+    get:
+      tags:
+      - Events (query, read model)
+      summary: List events (query service, read model)
+      responses:
+        '200':
+          description: Event list from the Redis read model (events:list)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+  /events/{eventId}/availability:
+    get:
+      summary: Ticket availability (query service, read model - eventually consistent)
+      parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  eventId:
+                    type: string
+                  available:
+                    type: integer
+                  held:
+                    type: integer
+                  sold:
+                    type: integer
+                  sections:
+                    description: Per-section counts (#134), in the venue's display order; they add up to the totals except
+                      for seats without a section. Empty for events without sections.
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        tier:
+                          type: string
+                        priceCents:
+                          type: integer
+                        mapShapeId:
+                          type: string
+                          nullable: true
+                          description: shape id in the venue SVG (#135)
+                        viewImage:
+                          type: string
+                          nullable: true
+                          description: view-from-seat preview (#136)
+                        available:
+                          type: integer
+                        held:
+                          type: integer
+                        sold:
+                          type: integer
+          description: OK
+      tags:
+      - Events (query, read model)
+  /bookings/reserve:
+    post:
+      summary: Hold tickets (requires admission token; single use)
+      description: 'With a session cookie (contracts/session.md, #77) the signed-in user is the userId, whatever the body
+        says, and the token must belong to them. With AUTH_REQUIRED=true a session is required on every /bookings call.'
+      parameters:
+      - name: Authorization
+        in: header
+        required: true
+        schema:
+          type: string
+        description: Bearer <admission token>
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - eventId
+              - userId
+              - quantity
+              properties:
+                eventId:
+                  type: string
+                userId:
+                  type: string
+                quantity:
+                  type: integer
+                  minimum: 1
+                  maximum: 4
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  holdId:
+                    type: string
+                  ticketIds:
+                    type: array
+                    items:
+                      type: string
+                  expiresAt:
+                    type: string
+                    format: date-time
+          description: OK
+        '400':
+          description: bad body or missing Idempotency-Key (bad_request)
+        '401':
+          description: bad or expired admission token (invalid_token, token_expired), or no session with AUTH_REQUIRED (sign_in_required)
+        '403':
+          description: token is for another user or event (wrong_user_or_event)
+        '404':
+          description: unknown event (event_not_found)
+        '409':
+          description: sold out (sold_out) / token already used / Idempotency-Key reused for a different reservation (idempotency_key_conflict)
+        '503':
+          description: inventory unreachable (inventory_unavailable); safe to retry with the same Idempotency-Key
+      tags:
+      - Bookings (gateway -> booking)
+  /bookings/{holdId}/pay:
+    post:
+      summary: Start payment for a hold (async; result arrives via saga)
+      description: Moves the hold HELD -> PAYMENT_PENDING and writes a `payment-requested` outbox row in the same transaction.
+        Retrying with the same Idempotency-Key returns 202 again without a second event.
+      parameters:
+      - name: holdId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - paymentMethod
+              properties:
+                paymentMethod:
+                  type: string
+                  example: tok_visa
+      responses:
+        '202':
+          description: payment started
+        '400':
+          description: paymentMethod or Idempotency-Key missing (bad_request)
+        '401':
+          description: no session with AUTH_REQUIRED (sign_in_required)
+        '404':
+          description: hold not found, or another signed-in user's hold
+        '409':
+          description: hold is not HELD (already paid, released or expired)
+      tags:
+      - Bookings (gateway -> booking)
+  /bookings:
+    get:
+      summary: The signed-in user's bookings, newest first (profile page,
+      description: Always needs a session cookie, whatever AUTH_REQUIRED says; the gateway sends booking the session user
+        as X-User-Id and never takes a userId from the request. Lists every hold the user made, including released and expired
+        ones. Seats and amount are the ones reserve recorded (booking-created), so they survive a release.
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bookings:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        holdId:
+                          type: string
+                          description: the booking id shown to the user
+                        status:
+                          type: string
+                          enum:
+                          - HELD
+                          - PAYMENT_PENDING
+                          - CONFIRMED
+                          - RELEASED
+                          - EXPIRED
+                        createdAt:
+                          type: string
+                          format: date-time
+                        expiresAt:
+                          type: string
+                          format: date-time
+                        event:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                            venue:
+                              type: string
+                            startsAt:
+                              type: string
+                              format: date-time
+                        quantity:
+                          type: integer
+                        tickets:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              ticketId:
+                                type: string
+                              seat:
+                                type: string
+                                nullable: true
+                              section:
+                                type: string
+                                nullable: true
+                              tier:
+                                type: string
+                                nullable: true
+                        amountCents:
+                          type: integer
+          description: OK
+        '400':
+          description: limit out of range (bad_request)
+        '401':
+          description: no session (sign_in_required)
+      tags:
+      - Bookings (gateway -> booking)
+  /bookings/{holdId}:
+    get:
+      summary: Booking status
+      parameters:
+      - name: holdId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  holdId:
+                    type: string
+                  status:
+                    type: string
+                    enum:
+                    - HELD
+                    - PAYMENT_PENDING
+                    - CONFIRMED
+                    - RELEASED
+                    - EXPIRED
+          description: OK
+        '401':
+          description: no session with AUTH_REQUIRED (sign_in_required)
+        '404':
+          description: hold not found, or another signed-in user's hold
+      tags:
+      - Bookings (gateway -> booking)
+  /admin/events:
+    post:
+      tags:
+      - Admin (gateway)
+      summary: 'Create an event with general-admission seats (admin page, #169)'
+      description: Needs a session cookie whose email is in ADMIN_EMAILS. The gateway forwards the body to inventory POST
+        /inventory/events, then asks the projector to refresh the read model so the event is listed at once. `listed` says
+        whether that refresh worked.
+      security:
+      - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewEvent'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/CreatedEvent'
+                - type: object
+                  properties:
+                    listed:
+                      type: boolean
+        '400':
+          description: A field is missing or out of range (bad_request)
+          content:
+            application/json:
+              schema: &id001
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Not signed in (sign_in_required)
+          content:
+            application/json:
+              schema: *id001
+        '403':
+          description: Signed in but not an admin (forbidden)
+          content:
+            application/json:
+              schema: *id001
+        '409':
+          description: Event id already exists (event_exists)
+          content:
+            application/json:
+              schema: *id001
+        '502':
+          description: Inventory unreachable (inventory_unavailable)
+          content:
+            application/json:
+              schema: *id001
+  /healthz:
+    get:
+      tags:
+      - Health
+      summary: Edge proxy health check (NGINX)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  service:
+                    type: string
+                    example: proxy
+  /inventory/holds:
+    post:
+      operationId: inventory_hold
+      summary: Hold seats for a user, all or nothing
+      description: Booking derives holdId from user + Idempotency-Key, so a retried reserve asks for the same hold and gets
+        it back (200) instead of taking more seats. Fewer AVAILABLE seats than quantity takes none (409 sold_out). The hold
+        expires at expiresAt unless confirmed; the expiry worker then frees its seats.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - eventId
+              - userId
+              - quantity
+              - holdId
+              properties:
+                eventId:
+                  $ref: '#/components/schemas/Id'
+                userId:
+                  $ref: '#/components/schemas/Id'
+                quantity:
+                  type: integer
+                  minimum: 1
+                  maximum: 4
+                holdId:
+                  type: string
+                  format: uuid
+                ttlSeconds:
+                  type: integer
+                  minimum: 1
+                  maximum: 3600
+                  description: defaults to HOLD_TTL_SECONDS (300)
+                idempotencyKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: defaults to holdId
+      responses:
+        '201':
+          description: New hold
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Hold'
+        '200':
+          description: Replay. A hold with this holdId already exists for the same event and user; nothing more is held
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Hold'
+        '400':
+          description: A field is missing or out of range (bad_request)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such event (event_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Fewer AVAILABLE seats than quantity (sold_out), or holdId / idempotencyKey already used for a hold
+            on another event or user (idempotency_key_conflict)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unexpected failure, e.g. Postgres down (internal_error). Booking answers 503 inventory_unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      tags:
+      - Inventory (internal)
+      servers: &id002
+      - url: http://inventory:3005
+        description: internal, not exposed by the edge proxy
+  /inventory/holds/{holdId}:
+    get:
+      operationId: inventory_getHold
+      summary: A hold and the seats attached to it (HELD or SOLD)
+      parameters:
+      - $ref: '#/components/parameters/HoldId'
+      responses:
+        '200':
+          description: The hold
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Hold'
+        '400':
+          description: holdId is not a UUID (bad_request)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such hold (hold_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unexpected failure (internal_error)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      tags:
+      - Inventory (internal)
+      servers: *id002
+  /inventory/holds/{holdId}/confirm:
+    post:
+      operationId: inventory_confirmHold
+      summary: Sell the held seats and record the booking (saga, after payment succeeded)
+      description: 'HELD or PAYMENT_PENDING -> CONFIRMED, seats HELD -> SOLD, and the hold''s one bookings row, in one transaction.
+        A PAYMENT_PENDING hold is confirmed even past expiresAt: once payment started, the saga owns the outcome. Confirming
+        again returns the same booking; a later call may fill in a missing paymentId but never replaces one.'
+      parameters:
+      - $ref: '#/components/parameters/HoldId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                paymentId:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: stored on the booking
+      responses:
+        '200':
+          description: Confirmed (or already confirmed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfirmedHold'
+        '400':
+          description: holdId is not a UUID or paymentId is not 1-200 characters (bad_request)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such hold (hold_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: The hold was already released or expired (hold_not_active), or it is still HELD but past expiresAt
+            (hold_expired)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unexpected failure (internal_error)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      tags:
+      - Inventory (internal)
+      servers: *id002
+  /inventory/holds/{holdId}/release:
+    post:
+      operationId: inventory_releaseHold
+      summary: Put the held seats back on sale (saga on payment failure or timeout, or a cancel)
+      description: HELD or PAYMENT_PENDING -> RELEASED (EXPIRED when reason is EXPIRED), seats back to AVAILABLE, and one
+        inventory-released outbox event (contracts/events/inventory-released.json) in the same transaction. Releasing again
+        changes nothing, writes no second event and returns ticketIds [].
+      parameters:
+      - $ref: '#/components/parameters/HoldId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  enum:
+                  - PAYMENT_FAILED
+                  - PAYMENT_TIMEOUT
+                  - EXPIRED
+                  - CANCELLED
+                  default: CANCELLED
+                  description: copied into the inventory-released event
+      responses:
+        '200':
+          description: Released (or already released or expired)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleasedHold'
+        '400':
+          description: holdId is not a UUID or reason is not one of the enum (bad_request)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: No such hold (hold_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: The hold is CONFIRMED; sold seats are never released (hold_confirmed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unexpected failure (internal_error)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      tags:
+      - Inventory (internal)
+      servers: *id002
+  /inventory/events:
+    post:
+      operationId: inventory_createEvent
+      summary: Create an event and its general-admission seats (admin page,
+      description: Called only by the gateway's POST /admin/events after it checks ADMIN_EMAILS. Inserts the events row and
+        seats GA-1..GA-n in one transaction. The gateway then asks the projector to list the event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewEvent'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedEvent'
+        '400':
+          description: A field is missing or out of range; the message names it (bad_request)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: An event with this id already exists (event_exists)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unexpected failure (internal_error)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      tags:
+      - Inventory (internal)
+      servers: *id002
+  /payments:
+    post:
+      summary: Start a (simulated) payment for a hold
+      description: 'Idempotent per hold: 202 when created, 200 on replay.'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '202':
+          description: Payment created
+          content:
+            application/json:
+              schema:
+                type: object
+        '200':
+          description: Replay of an existing payment
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: bad_request
+          content:
+            application/json:
+              schema: *id001
+      tags:
+      - Payment (internal)
+      servers:
+      - url: http://payment:3007
+        description: internal, not exposed by the edge proxy
+  /payments/{holdId}:
+    get:
+      summary: Payment for a hold
+      parameters:
+      - &id003
+        name: holdId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The payment
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: No payment for this hold
+          content:
+            application/json:
+              schema: *id001
+      tags:
+      - Payment (internal)
+      servers:
+      - url: http://payment:3007
+        description: internal, not exposed by the edge proxy
+  /payments/{holdId}/cancel:
+    post:
+      summary: Cancel a payment still PROCESSING (saga timeout)
+      parameters:
+      - *id003
+      responses:
+        '200':
+          description: The payment after the cancel attempt (cancelled, or already finished)
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: No payment for this hold
+          content:
+            application/json:
+              schema: *id001
+      tags:
+      - Payment (internal)
+      servers:
+      - url: http://payment:3007
+        description: internal, not exposed by the edge proxy
+  /admission/status:
+    get:
+      summary: Current admission rate controller state (AIMD rate, burst, in-flight cap, events)
+      responses:
+        '200':
+          description: Controller state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rate:
+                    type: number
+                  baseRate:
+                    type: number
+                  minRate:
+                    type: number
+                  burst:
+                    type: integer
+                  maxInflight:
+                    type: integer
+                    nullable: true
+                  events:
+                    type: array
+                    items:
+                      type: string
+                  feedback:
+                    type: object
+                    nullable: true
+      tags:
+      - Admission (internal)
+      servers:
+      - url: http://admission:3002
+        description: internal, not exposed by the edge proxy
+  /admission/release:
+    post:
+      summary: End an admitted user's in-flight lease early
+      description: Called after a checkout is confirmed or released, with eventId and queueToken from the admission token's
+        eid and qt claims.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - eventId
+              - queueToken
+              properties:
+                eventId:
+                  type: string
+                queueToken:
+                  type: string
+                  maxLength: 256
+      responses:
+        '200':
+          description: Released
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: bad_request
+          content:
+            application/json:
+              schema: *id001
+      tags:
+      - Admission (internal)
+      servers:
+      - url: http://admission:3002
+        description: internal, not exposed by the edge proxy
+  /read-model/events/{eventId}/refresh:
+    post:
+      summary: Rebuild one event's read model entry (called by gateway after POST /admin/events)
+      parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Refreshed
+      tags:
+      - Projector (internal)
+      servers:
+      - url: http://projector:3011
+        description: internal, not exposed by the edge proxy
+components:
+  parameters:
+    HoldId:
+      name: holdId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    Id:
+      type: string
+      pattern: ^[A-Za-z0-9_.@-]{1,64}$
+    HoldStatus:
+      type: string
+      enum:
+      - HELD
+      - PAYMENT_PENDING
+      - CONFIRMED
+      - RELEASED
+      - EXPIRED
+      description: holds.status in contracts/db/schema.sql
+    Hold:
+      type: object
+      required:
+      - holdId
+      - eventId
+      - userId
+      - status
+      - ticketIds
+      - expiresAt
+      properties:
+        holdId:
+          type: string
+          format: uuid
+        eventId:
+          type: string
+        userId:
+          type: string
+        status:
+          $ref: '#/components/schemas/HoldStatus'
+        ticketIds:
+          type: array
+          items:
+            type: string
+          description: seats attached to the hold, ascending
+        expiresAt:
+          type: string
+          format: date-time
+          description: now() + ttlSeconds on the database clock
+    ConfirmedHold:
+      allOf:
+      - $ref: '#/components/schemas/Hold'
+      - type: object
+        required:
+        - bookingId
+        - paymentId
+        properties:
+          bookingId:
+            type: string
+            format: uuid
+          paymentId:
+            type: string
+            nullable: true
+    ReleasedHold:
+      type: object
+      required:
+      - holdId
+      - eventId
+      - status
+      - reason
+      - ticketIds
+      properties:
+        holdId:
+          type: string
+          format: uuid
+        eventId:
+          type: string
+        status:
+          type: string
+          enum:
+          - RELEASED
+          - EXPIRED
+        reason:
+          type: string
+        ticketIds:
+          type: array
+          items:
+            type: string
+          description: seats this call put back on sale; [] on a repeat
+    Error:
+      type: object
+      required:
+      - error
+      properties:
+        error:
+          type: string
+          description: machine-readable code, e.g. sold_out
+        message:
+          type: string
+    NewEvent:
+      type: object
+      required:
+      - name
+      - venue
+      - startsAt
+      - priceCents
+      - seats
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          maxLength: 120
+        venue:
+          type: string
+          maxLength: 120
+        startsAt:
+          type: string
+          format: date-time
+          description: must be in the future
+        priceCents:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        seats:
+          type: integer
+          minimum: 1
+          maximum: 5000
+    CreatedEvent:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        venue:
+          type: string
+        startsAt:
+          type: string
+          format: date-time
+        priceCents:
+          type: integer
+        seats:
+          type: integer
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: fg_session
+      description: Set by POST /auth/verify (contracts/session.md)
+    admissionToken:
+      type: http
+      scheme: bearer
+      description: Admission token from /queue/status once ADMITTED (contracts/admission-token.md)

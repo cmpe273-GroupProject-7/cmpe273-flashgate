@@ -15,6 +15,7 @@ Contracts freeze at **v1 on Sun Nov 1**; after that, only additive changes witho
 | `db/schema.sql` | Juilee owns; Sukruti owns the `outbox` and `processed_events` tables |
 | `session.md` | gateway (Juilee) -> ingress (Thanzeel), gateway, frontend (Ushasri): who is signed in (added for #77) |
 | `openapi/auth.yaml` | gateway (Juilee) -> frontend (Ushasri): passwordless sign-in with an emailed code (added for #77) |
+| `openapi/flashgate-openapi.yaml` | every HTTP API in one file (public + internal, tagged by service), merged from the files above plus `/admin/events`, `/healthz`, payment, admission and projector routes; for docs and Swagger UI |
 
 ## v1 decisions (X1)
 
