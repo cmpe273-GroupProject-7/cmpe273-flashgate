@@ -38,8 +38,11 @@ payments and one seat per user. The design has further limits:
   replicated stores, but we did not test them on separate hosts.
 - **A shared database.** Booking and inventory share one PostgreSQL database, which keeps Pay to one transaction but
   couples their schemas (Section V).
-- **Bots.** Sign-in binds each reservation to an email address, but one person can still use many addresses.
-  FlashGate has no bot detection.
+- **Bots.** Sign-in binds each reservation to an email address, and one admission buys at most four seats, but one
+  person can still use many addresses. FlashGate has no bot detection, and the live deployment leaves sign-in
+  optional at the API (`AUTH_REQUIRED` is off) so that the load test can run with made-up users.
+- **Sections are shown, not sold.** The seat map shows sections and price tiers, but a reservation still takes the
+  event's next free seats at the event's price (Section V-B).
 
 ### C. Future work
 
@@ -50,3 +53,5 @@ payments and one seat per user. The design has further limits:
 - Replace the mock payment service with a real provider's test mode and its webhooks; drill D3 already shows that
   repeated payment events charge once.
 - Add bot resistance beyond sign-in, such as rate limits per payment method or a proof-of-work step when joining.
+- Let buyers reserve from a chosen section at its tier's price: a section filter in inventory's hold query and the
+  section's price in `booking-created`.

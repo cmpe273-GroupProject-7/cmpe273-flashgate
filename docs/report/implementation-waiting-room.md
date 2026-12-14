@@ -35,13 +35,17 @@ event id and no sticky sessions. The user's key `{evt:E}:user:<userId>` lives fo
 **Re-joining after admission.** A user who was admitted but never reserved used to be locked out: their user key
 still pointed at the old queue token, so every join returned a token that had already left the line (issue #92).
 Now, when the join script returns a token that is no longer in the queue, ingress reads the token's state. If the user
-is `ADMITTED` with an admission token whose `exp` has passed, or the token is `EXPIRED`, a second
+is `ADMITTED` with an admission token whose `exp` has passed or that was already spent on a reservation (the gateway's
+`admission:used:<jti>` key exists), or the token is `EXPIRED`, a second
 script puts the user at the back of the line with a new token and a new sequence number. Ingress has no signing
 secret, so it reads `exp` without checking the signature; that is safe because the result only decides whether
 to re-queue, and the gateway still verifies every token it accepts. The re-join script is a compare-and-swap on the
 user key: it creates a new place only if the key still holds the old token. If 50 re-joins race across 5 ingress
-nodes, one creates the new place and the other 49 get its token. A user whose admission token is still valid gets the
-same token back and is not re-queued.
+nodes, one creates the new place and the other 49 get its token. A user whose admission token is still valid and unused gets
+the same token back and is not re-queued. Counting a spent pass as used up makes one pass one turn: before, a user
+who had already bought was shown "admitted" again with a pass the gateway could only refuse
+(`token_already_used`). The web app also remembers each user's latest booking per event, so pressing *Join* while
+that booking is still open leads back to it instead of into the line (Section V-D).
 
 ### Following one's place
 
